@@ -1,6 +1,14 @@
 'use strict';
 // UI text only. Manuscript source, replacements and Agent reasons are never passed here.
 const english = {
+ '文件未就绪，已手动跳过':'Skipped manually while the file was unavailable',
+ 'Enter 接受（审阅卡片内）':'Enter to accept in the review card','已返回列表':'Returned to the list',
+ '原文已变化，请返回列表重新定位':'The source changed. Return to the list to locate it again.',
+ '已跳过':'Skipped','查看已跳过建议':'View skipped suggestions','已跳过建议':'Skipped suggestions','关闭列表':'Close list',
+ '上一页':'Previous page','下一页':'Next page','重新定位':'Locate again','返回列表':'Back to list','正在加载…':'Loading…',
+ '当前范围没有已跳过的建议':'No skipped suggestions in this scope.',
+ '重新定位只检查所选建议，写入前仍需确认。':'Locate again checks only the selected suggestion. Changes still require your approval.',
+ '建议或审阅范围已变化，请重新打开已跳过列表':'The pack or scope changed. Reopen the skipped list.',
  '文件尚未就绪，当前建议已保留。请打开对应文件的源码后重试。':'File not ready. This suggestion is still pending. Open the file in Code mode and retry.',
  '重试定位':'Retry','跳过此项':'Skip this item','已手动跳过':'Skipped manually','正在重新定位…':'Locating suggestion…',
  '文件已切换，全部接受已停止；剩余建议保留':'The file changed. Bulk acceptance stopped; remaining suggestions are kept.',

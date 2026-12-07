@@ -11,6 +11,8 @@ const Scroll = require('./reviewScroll');
 const ExtensionRuntime = require('./extensionRuntime');
 const PageModal = require('./pageModal');
 const PanelStyles = require('./panelStyles');
+const Skipped = require('./skipped');
+const SkippedPanel = require('./skippedPanel');
 const BulkAcceptance = require('./bulkAcceptance');
 if (!document.querySelector('[data-suggestion-importer]')) mount();
 function mount() {
@@ -19,21 +21,25 @@ function mount() {
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>${PanelStyles.css}${Floating.css}${Keyboard.css}${Diff.css}</style>
 <section class="drawer" data-screen="setup" hidden>
- <div class="head"><strong>审阅管理</strong><div class="session-toolbar" hidden><button class="compact">精简 ↙</button><button class="back">管理</button><button class="continue" hidden>继续审阅</button><button class="stop" hidden>停止</button></div><select class="language" aria-label="语言"><option value="zh-CN">中文</option><option value="en">English</option></select><button class="close" aria-label="收起">×</button></div>
+ <div class="head"><strong>审阅管理</strong><div class="session-toolbar" hidden><button class="compact">精简 ↙</button><button class="back">管理</button><button class="view-skips review-skips">已跳过</button><button class="continue" hidden>继续审阅</button><button class="stop" hidden>停止</button></div><select class="language" aria-label="语言"><option value="zh-CN">中文</option><option value="en">English</option></select><button class="close" aria-label="收起">×</button></div>
  <div class="body"><div class="setup-view">
   <section class="setup-section"><div class="section-heading"><h2>Agent 连接</h2><span class="bridge-status" role="status">未连接</span></div><div class="connection-row"><input class="bridge-token" aria-label="本地连接配对令牌" type="password" placeholder="本地连接配对令牌" autocomplete="off"><button class="connect">连接</button><button class="disconnect" hidden>断开</button></div></section>
   <section class="setup-section"><div class="section-heading"><h2>建议包</h2></div><div class="setup-message message" role="status" aria-live="polite">等待导入建议包</div><p class="shared-summary muted" hidden></p><label class="label" for="review-scope">审阅范围</label><select id="review-scope"><option value="current">当前文件（多标签页）</option><option value="all">全部文件（单标签页）</option></select><div class="setup-actions"><button class="primary start">开始审阅</button><button class="resume">恢复上次审阅</button></div></section>
   <details class="json-import"><summary>用 JSON 导入</summary><p class="muted">粘贴建议包，或选择 JSON 文件；导入后点击开始审阅。</p><label class="label" for="pack">建议包 JSON</label><textarea id="pack" spellcheck="false" placeholder="粘贴 Agent 生成的建议包"></textarea><input type="file" accept=".json,application/json" hidden><div class="toolbar"><button class="file">选择 JSON 文件</button></div></details>
-  <details class="history-details"><summary>最近处理记录</summary><div class="history-list"></div></details><button class="reset text-button">清除进度</button><p class="footer">逐项确认后写入，可在 Overleaf 撤销。</p>
+  <button class="view-skips setup-skips">查看已跳过建议</button><details class="history-details"><summary>最近处理记录</summary><div class="history-list"></div></details><button class="reset text-button">清除进度</button><p class="footer">逐项确认后写入，可在 Overleaf 撤销。</p>
  </div><div class="review-view" hidden><div class="message review-message" role="status" aria-live="polite">等待导入建议包</div><button class="repair" hidden>重新建立定位（保留决定）</button><div class="pending"></div></div></div>
  <button class="resize" aria-label="拖动右下角调整大小；方向键微调" title="拖动右下角调整大小；方向键微调"></button>
-</section><button class="launch">导入修改建议</button><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">全部接受剩余建议？</h2><p class="bulk-summary"></p><p class="muted">每项仍会核对最新原文；过时或不唯一的建议会跳过。执行中可以点击停止。</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>取消</button><button class="primary bulk-confirm-accept">确认全部接受</button></div></dialog>`;
+</section><button class="launch">导入修改建议</button><dialog class="skip-dialog" aria-labelledby="skip-title">
+ <div class="skip-row"><h2 id="skip-title">已跳过建议</h2><span class="skip-count"></span><button class="skip-close" aria-label="关闭列表" autofocus>×</button></div>
+ <p class="skip-message" role="status"></p><div class="skip-list"></div>
+ <div class="skip-pages" hidden><button class="skip-previous">上一页</button><span class="skip-page"></span><button class="skip-next">下一页</button></div>
+</dialog><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">全部接受剩余建议？</h2><p class="bulk-summary"></p><p class="muted">每项仍会核对最新原文；过时或不唯一的建议会跳过。执行中可以点击停止。</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>取消</button><button class="primary bulk-confirm-accept">确认全部接受</button></div></dialog>`;
   document.body.append(host);
   PageModal.watch({document,window,onChange:blocked=>{host.hidden=blocked}});
   const $ = selector => shadow.querySelector(selector);
   const capability = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
   const persistent=typeof chrome!=='undefined' && !!chrome.runtime?.id;
-  let contextLost=false, trackingFile=null, stopReason=null, reviewMode='compact',presentCurrent=null, fullContext=false, searchQuery='';
+  let contextLost=false, trackingFile=null, trackingRetry=null, stopReason=null, reviewMode='compact',presentCurrent=null, fullContext=false, searchQuery='';
   const extension=ExtensionRuntime.create(()=>typeof chrome==='undefined'?null:chrome,onContextInvalidated);
   const runtime={check:extension.check,storage:extension.storage,message:body=>extension.message({...body,clientId:capability})};
   let reviewLease=null,reviewFile='',lastRenew=0,sharedSummary=null,pendingBridgeStart=false;
@@ -76,10 +82,44 @@ function mount() {
   floating.layout();
   const batch=BulkAcceptance.create();
   let cancelBulkConfirmation=null;
-  let screen='setup';
+  let screen='setup', revisitCurrent=null, singleReview=false;
+  let localPack=null, localDecisions=Object.create(null), skipBuffer=[];
+  let revisitResult=null;
+  async function flushSkips(){
+    if(!skipBuffer.length)return;
+    const skips=skipBuffer.splice(0);
+    const saved=await runtime.message({type:'saveSkips',lease:reviewLease,skips});
+    if(!saved.ok)throw Object.assign(new Error(saved.error),{code:saved.code});
+  }
+  async function skippedPage(page){
+    let file=running?reviewFile:'';
+    if(!running && $('#review-scope').value==='current'){
+      file=(await call('project',{})).file;
+      if(!file)throw new Error('源码编辑器未就绪');
+    }
+    if(!persistent)return {ok:true,...Skipped.page(localPack,localDecisions,file,page),file};
+    return runtime.message({type:'skippedPage',lease:reviewLease,file,page});
+  }
+  function feedback(result){
+    if(!result?.state)return '';
+    return t(result.state==='written'?'已写入':result.state==='rejected'?'已拒绝':Core.skipped[result.code]||'已跳过：'+result.code);
+  }
+  const skipPanel=SkippedPanel.create({dialog:$('.skip-dialog'),t,readPage:skippedPage,retry:row=>{
+    if(running)revisitCurrent?.(row);
+    else start(row);
+  }});
+  for(const button of shadow.querySelectorAll('.view-skips'))button.onclick=()=>{
+    if(!starting&&!batch.active&&(!running||revisitCurrent))skipPanel.show();
+  };
+  function skipControls(){
+    $('.review-skips').hidden=screen!=='review'||batch.active||singleReview;
+    for(const button of shadow.querySelectorAll('.view-skips'))button.disabled=contextLost||starting||(running&&!revisitCurrent);
+  }
   function showScreen(next){
     const changed=screen!==next;screen=next;$('.drawer').dataset.screen=screen;$('.setup-view').hidden=screen!=='setup';$('.review-view').hidden=screen!=='review';
     $('.session-toolbar').hidden=screen==='setup'&&!running;$('.back').hidden=screen!=='review';$('.compact').hidden=screen!=='review'||!running||batch.active;$('.continue').hidden=screen!=='setup'||!running||batch.active;$('.back').hidden=screen!=='review'||batch.active;
+    if(singleReview){$('.back').hidden=true;$('.compact').hidden=true}
+    skipControls();
     setUI($('.head strong'),screen==='review'?'建议详情':'审阅管理');if(changed)$('.body').scrollTop=0;
     if(presentCurrent&&screen==='setup')presentCurrent('setup').catch(error=>status(error.message));
   }
@@ -123,7 +163,7 @@ function mount() {
     $('#pack').disabled=true;status(ExtensionRuntime.message);setUI($('.bridge-status'),ExtensionRuntime.message);
   }
   function onContextInvalidated(){
-    cancelBulkConfirmation?.();batch.stop();contextLost=true;++startEpoch;cancelled=true;bridgeEnabled=false;sessionActive=false;
+    skipPanel.close();cancelBulkConfirmation?.();batch.stop();contextLost=true;++startEpoch;cancelled=true;bridgeEnabled=false;sessionActive=false;
     pendingAbort?.();
     if(initialized)send('cancel',{}).catch(()=>{});
     lockInvalidContext();
@@ -131,8 +171,11 @@ function mount() {
   async function changeLanguage(value){language=I18n.normalize(value);$('.language').value=language;refreshUI();reviewLanguageRefresh?.();await call('language',{language}).catch(()=>{});}
   $('.language').addEventListener('change',()=>{languageTouched=true;changeLanguage($('.language').value);if(persistent)runtime.storage('set',{reviewLanguage:language}).catch(error=>status(error.message));});
   if(persistent)runtime.storage('get','reviewLanguage').then(saved=>{if(!languageTouched)changeLanguage(saved.reviewLanguage || 'zh-CN')}).catch(()=>{});
-  function unavailable(item,{position,remaining}){
+  async function unavailable(item,{position,remaining}){
     batch.stop();
+    await flushSkips();
+    assertCurrent();
+    revisitCurrent=null;
     showScreen('review');
     $('.compact').hidden=true;
     $('.back').hidden=true;
@@ -199,7 +242,14 @@ function mount() {
       }
       searchButtons[0].addEventListener('click',()=>navigateSearch(-1));searchButtons[1].addEventListener('click',()=>navigateSearch(1));
       searchInput.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing&&!event.repeat&&!event.ctrlKey&&!event.altKey&&!event.metaKey){event.preventDefault();event.stopPropagation();navigateSearch(event.shiftKey?-1:1)}});
-      findSuggestions();
+      if(options.single){
+        card.querySelector('.search-bar').hidden=true;
+        card.querySelectorAll('.nav-group,.bulk').forEach(node=>node.hidden=true);
+        const back=document.createElement('button');
+        back.className='return-skips';setUI(back,'返回列表');
+        back.onclick=()=>finish(undefined,staleCode,undefined,undefined,!staleCode);
+        card.querySelector('.navigation').append(back);
+      }else findSuggestions();
       const context=card.querySelector('.context'),comparison=card.querySelector('.combined');
       const conciseButton=card.querySelector('.concise'),fullButton=card.querySelector('.full');
       function contextPerspective(){if(!card.isConnected)return;context.hidden=!fullContext;comparison.hidden=fullContext;conciseButton.setAttribute('aria-pressed',String(!fullContext));fullButton.setAttribute('aria-pressed',String(fullContext))}
@@ -217,7 +267,7 @@ function mount() {
         else {card.querySelector('.combined').textContent=displayed.item?.replacement ?? item.replacement;card.querySelector('.old').textContent=displayed.item?.original || item.original;card.querySelector('.new').textContent=displayed.item?.replacement ?? item.replacement}
       }
       renderDiff();
-      const help=document.createElement('p');help.className='muted keyboard-help';setUI(help,'↑ 上一项 · ↓ 下一项 · Enter 接受（审阅卡片内）');card.querySelector('.review-footer').append(help);
+      const help=document.createElement('p');help.className='muted keyboard-help';setUI(help,options.single?'Enter 接受（审阅卡片内）':'↑ 上一项 · ↓ 下一项 · Enter 接受（审阅卡片内）');card.querySelector('.review-footer').append(help);
       const refresh=()=>{renderDiff();renderSearch();card.setAttribute('aria-label',t('建议详情'))};reviewLanguageRefresh=refresh;
       status(prepared.inline ? '原文已在源码中高亮，等待确认' : '高亮暂不可用，请在此核对原文与建议');
       async function present(mode,focus=false){
@@ -235,14 +285,21 @@ function mount() {
         setUI($('.launch'),mode==='compact'?'详情 ↗':'导入修改建议');
       }
       presentCurrent=present;
-      function finish(accepted, skipped, navigate) {
+      revisitCurrent=options.single?null:row=>{
+        if(settled||navigating)return;
+        showScreen('review');reviewMode='details';
+        finish(undefined,undefined,undefined,row);
+      };
+      skipControls();
+      function finish(accepted, skipped, navigate, revisit, defer) {
         if (settled) return;
         cancelBulkConfirmation?.();settled = true; clearTimeout(timer); clearTimeout(searchTimer); pendingAbort = null;if(presentCurrent===present)presentCurrent=null;if(reviewLanguageRefresh===refresh)reviewLanguageRefresh=null;
         card.querySelectorAll('button').forEach(button => { button.disabled = true; });
-        resolve({ accepted, skipped, token, navigate });
+        revisitCurrent=null;skipControls();
+        resolve({ accepted, skipped, token, navigate, revisit, defer });
       }
       async function navigate(direction,fromCursor,searchTarget){
-        if(settled||navigating)return;
+        if(settled||navigating||options.single)return;
         navigating=true;clearTimeout(timer);card.querySelectorAll('button').forEach(button=>{button.disabled=true});
         try{
           assertCurrent();
@@ -304,7 +361,7 @@ function mount() {
         catch(error){if(!settled)finish(false,error.code||'bridge_failed')}
       }
       async function acceptRemaining(){
-        if(settled||navigating||cancelBulkConfirmation)return;
+        if(settled||navigating||cancelBulkConfirmation||options.single)return;
         const indexes=BulkAcceptance.plan(options.total,options.isPending),scope=reviewFile||t('全部文件（单标签页）');
         setUI($('.bulk-summary'),'将接受 '+indexes.length+' 项剩余建议。');
         const file=document.createElement('span');file.className='bulk-scope';file.textContent=scope;$('.bulk-summary').append(document.createElement('br'),file);
@@ -347,7 +404,7 @@ function mount() {
           if(response.suspended){timer=setTimeout(poll,300);return;}
           if (!response.ok) {
             if(['original_missing','already_applied','ambiguous_match','scope_missing','ambiguous_scope','overlapping_change','position_mismatch','no_change','diff_too_complex'].includes(response.code)){
-              staleCode=response.code;card.querySelector('.accept').disabled=true;card.querySelector('.bulk').disabled=true;await present('details');status('当前原文已变化，此项已失效；可继续编辑，点击导航后跳过');timer=setTimeout(poll,300);return;
+              staleCode=response.code;card.querySelector('.accept').disabled=true;card.querySelector('.bulk').disabled=true;await present('details');status(options.single?'原文已变化，请返回列表重新定位':'当前原文已变化，此项已失效；可继续编辑，点击导航后跳过');timer=setTimeout(poll,300);return;
             }
             finish(false,response.code);return;
           }
@@ -367,6 +424,11 @@ function mount() {
   let historyMessages=[],historyFrame=null;
   function renderHistory(){if(historyFrame!==null)return;historyFrame=requestAnimationFrame(()=>{historyFrame=null;$('.history-list').replaceChildren(...historyMessages.map(text=>{const row=document.createElement('div');row.className='history';setUI(row,text);return row}));refreshUI()})}
   async function record(result) {
+    if(!persistent)localDecisions[result.item.reviewKey]={state:result.state,code:result.code};
+    else if(result.state==='skipped' && !Runner.halt(result.code)){
+      skipBuffer.push({reviewKey:result.item.reviewKey,code:result.code});
+      if(skipBuffer.length>=64)await flushSkips();
+    }
     if(persistent && ['written','rejected','unknown'].includes(result.state)){const saved=await runtime.message({type:'progress',lease:reviewLease,decision:{reviewKey:result.item.reviewKey,state:result.state,code:result.code}});if(!saved.ok)throw Object.assign(new Error('保存审阅决定失败：'+saved.error),{code:saved.code||'review_lease_lost'});showShared(saved.summary)}
     if(bridgeRevision) bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:result.code});
     if($('.pending').firstChild)$('.pending').replaceChildren();
@@ -384,50 +446,69 @@ function mount() {
     else response=await runtime.message({type:'parse',input});
     if(!response.ok)throw new Error(response.error);return response.pack;
   }
-  async function start() {
+  async function start(retry=null) {
     if (contextLost || running || starting) return;
     const epoch = ++startEpoch;
-    starting = true; $('.start').disabled = true;trackingFile=null;$('.repair').hidden=true;status('正在准备审阅…');
+    starting = true;skipPanel.close();skipControls(); $('.start').disabled = true;trackingFile=null;trackingRetry=null;$('.repair').hidden=true;status('正在准备审阅…');
     let pack, searchIndex, batchCompleted=false, session={decisions:{},ledgers:{}};
     try {
-      pack = await parseInput(importedPack || $('#pack').value);
+      if(!retry)pack = await parseInput(importedPack || $('#pack').value);
       const current = await call('project', {});
       if (!current.ok || !current.projectId) throw new Error('请先打开 Overleaf 项目');
-      if (pack.projectId && pack.projectId !== current.projectId) throw new Error('建议包属于其他项目，没有写入');
+      if (pack?.projectId && pack.projectId !== current.projectId) throw new Error('建议包属于其他项目，没有写入');
       if (epoch !== startEpoch) throw new Error('建议已更新或审阅已停止');
       reviewFile=$('#review-scope').value==='current'?current.file:'';
       if($('#review-scope').value==='current'&&!reviewFile)throw new Error('源码编辑器未就绪');
-      if(persistent){session=await runtime.message({type:'session',pack,acquire:true,file:reviewFile});if(!session.ok)throw Object.assign(new Error(session.error),{code:session.code});reviewLease=session.lease;lastRenew=Date.now();showShared(session.summary);pack=session.reviewPack||session.pack}
-      else if(reviewFile){pack={...pack,suggestions:pack.suggestions.flatMap((item,index)=>item.file===reviewFile?[{...item,sourceIndex:index}]:[])};if(!pack.suggestions.length)throw new Error('当前文件没有审阅建议，请切换文件或选择全部文件')}
+      if(retry && reviewFile!==retry.scope)throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
+      if(persistent){session=await runtime.message({type:'session',pack,acquire:true,file:reviewFile,retryKey:retry?.reviewKey,signature:retry?.signature});if(!session.ok)throw Object.assign(new Error(session.error),{code:session.code});reviewLease=session.lease;lastRenew=Date.now();showShared(session.summary);pack=session.reviewPack||session.pack}
+      else if(retry){pack=Skipped.single(localPack,localDecisions,reviewFile,retry.reviewKey)}
+      else {
+       localDecisions=Object.create(null);
+       localPack=pack={...pack,suggestions:pack.suggestions.map((item,index)=>({...item,reviewKey:String(index+1)}))};
+       if(reviewFile){pack={...pack,suggestions:pack.suggestions.flatMap((item,index)=>item.file===reviewFile?[{...item,sourceIndex:index}]:[])};if(!pack.suggestions.length)throw new Error('当前文件没有审阅建议，请切换文件或选择全部文件')}
+      }
       if(epoch!==startEpoch)throw new Error('建议已更新或审阅已停止');
       owner = current.projectId;sessionActive=true;
-    } catch (error) { if(error.code==='review_pack_busy'&&bridgeEnabled)pendingBridgeStart=true;if(reviewLease){await runtime.message({type:'reviewRelease',lease:reviewLease}).catch(()=>{});reviewLease=null}status(error.message); starting = false; $('.start').disabled = contextLost; return; }
+    } catch (error) { if(error.code==='review_pack_busy'&&bridgeEnabled)pendingBridgeStart=true;if(reviewLease){await runtime.message({type:'reviewRelease',lease:reviewLease}).catch(()=>{});reviewLease=null}status(error.message); starting = false;skipControls(); $('.start').disabled = contextLost; return; }
+    revisitResult=null;singleReview=Boolean(retry);
+    if(retry)reviewMode='details';
     running = true; starting = false; cancelled = false;stopReason=null;pendingBridgeStart=false;
     $('#review-scope').disabled=true;$('.start').disabled = true; $('.resume').disabled=true;$('.reset').disabled=true; $('.file').disabled = true; $('#pack').disabled = true; $('.stop').hidden = false;
-    historyMessages=[];$('.history-list').replaceChildren();$('.history-details').open=false;showScreen('review');$('.drawer').hidden=reviewMode==='compact';
+    if(!retry){historyMessages=[];$('.history-list').replaceChildren();$('.history-details').open=false}showScreen('review');$('.drawer').hidden=reviewMode==='compact';
     try {
       decisionUpdates=[];await call('begin', {ledgers:session.ledgers,mode:reviewMode,file:reviewFile});
       const catalogId=crypto.randomUUID();
       let itemBuffer=[],bufferStart=-1;
       const itemAt=persistent?async index=>{if(index<bufferStart||index>=bufferStart+itemBuffer.length){const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);bufferStart=index;itemBuffer=fetched.items}return itemBuffer[index-bufferStart]}:async index=>pack.suggestions[index];
       searchIndex=SuggestionSearch.create({total:pack.count??pack.suggestions.length,readPage:persistent?async index=>{const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);return fetched.items}:async index=>pack.suggestions.slice(index,index+32)});
-      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:(item,prepared,options)=>{const approval=batch.decision(options.index,prepared);if(approval)return Promise.resolve(approval);showScreen(screen);return review(item,prepared,options,itemAt,catalogId,searchIndex)}, record, initialCounts:session.initialCounts, decidedIndexes:session.decidedIndexes, decisionIndexes:session.decisionIndexes, decisions:session.decisions, itemAt, retained:result=>{if(bridgeRevision)bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:'retained_decision'})} });
+      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single:Boolean(retry), revisited:result=>{revisitResult=result||{}}, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:async(item,prepared,options)=>{
+        const approval=batch.decision(options.index,prepared);if(approval)return approval;
+        if(skipBuffer.length)await flushSkips();
+        assertCurrent();singleReview=options.single;showScreen(screen);
+        const choice=review(item,prepared,options,itemAt,catalogId,searchIndex);
+        if(revisitResult){skipPanel.returnToList(feedback(revisitResult));revisitResult=null}
+        return choice;
+      }, record, initialCounts:session.initialCounts, decidedIndexes:session.decidedIndexes, decisionIndexes:session.decisionIndexes, decisions:session.decisions, itemAt, retained:result=>{if(bridgeRevision)bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:'retained_decision'})} });
+      if(retry)revisitResult=results[0]||{};
       batchCompleted=batch.active;const count = state => results.filter(result => result.state === state).length;
-      $('.drawer').hidden=false;floating.layout();status('审阅结束：写入 ' + count('written') + ' 项，拒绝 ' + count('rejected') + ' 项，跳过 ' + count('skipped') + ' 项，保留先前决定 ' + count('retained') + ' 项。');
+      $('.drawer').hidden=false;floating.layout();status(retry?(feedback(revisitResult)||'已返回列表'):'审阅结束：写入 ' + count('written') + ' 项，拒绝 ' + count('rejected') + ' 项，跳过 ' + count('skipped') + ' 项，保留先前决定 ' + count('retained') + ' 项。');
     } catch (error) {
       $('.drawer').hidden=false;floating.layout();
-      if(error.code==='tracking_out_of_sync'){trackingFile=error.file;$('.repair').hidden=false;status('定位记录与当前正文不一致，审阅已暂停。可重新建立定位，保留接受／拒绝决定。')}
+      if(error.code==='tracking_out_of_sync'){trackingFile=error.file;trackingRetry=retry;$('.repair').hidden=false;status('定位记录与当前正文不一致，审阅已暂停。可重新建立定位，保留接受／拒绝决定。')}
       else if(error.code==='review_file_mismatch')status('文件已切换，全部接受已停止；剩余建议保留');
       else if(error.code==='review_lease_lost')status('标签页审阅权限已失效，请重新开始审阅');
       else if(error.code==='cancelled')status(stopReason==='update'?'正在载入新版本建议…':'审阅已停止，可重新开始或恢复上次审阅');
       else status(error.code === 'write_unconfirmed' ? '写入结果未确认，已停止。请检查当前正文，不要重复接受。' : '审阅已停止：' + (error.code || error.message));
     } finally {
+      skipPanel.close();revisitCurrent=null;singleReview=false;
       cancelBulkConfirmation?.();batch.stop();searchIndex?.cancel();pendingAbort?.(); pendingAbort = null;
       await call('cancel', {}).catch(() => {});
+      try{await flushSkips()}catch(error){status(error.message)}
       sessionActive=false;if(reviewLease){await runtime.message({type:'reviewRelease',lease:reviewLease}).catch(()=>{});reviewLease=null}
       $('#review-scope').disabled=false;
       $('.pending').replaceChildren();reviewLanguageRefresh=null;presentCurrent=null; running = false;setUI($('.launch'),'导入修改建议');
-      $('.start').disabled = false;$('.resume').disabled=false;$('.reset').disabled=false; $('.file').disabled = false; $('#pack').disabled = false; $('.stop').hidden = true;showScreen(stopReason==='user'||batchCompleted?'setup':screen);if(contextLost)lockInvalidContext();
+      $('.start').disabled = false;$('.resume').disabled=false;$('.reset').disabled=false; $('.file').disabled = false; $('#pack').disabled = false; $('.stop').hidden = true;showScreen(stopReason==='user'||batchCompleted||retry&&revisitResult?'setup':screen);if(contextLost)lockInvalidContext();
+      if(revisitResult&&!cancelled&&!contextLost)skipPanel.returnToList(feedback(revisitResult));
     }
   }
 
@@ -466,7 +547,7 @@ function mount() {
       if(result.pack && result.revision!==bridgeRevision){
         // Invalidate the old preview before showing an updated pack. Never
         // retain an acceptance button across a producer revision change.
-        ++startEpoch; stopReason='update';cancelled=true; pendingAbort?.(); await call('cancel',{});
+        skipPanel.close();++startEpoch; stopReason='update';cancelled=true; pendingAbort?.(); await call('cancel',{});
         while(running||starting)await new Promise(r=>setTimeout(r,30));
         if(!bridgeEnabled)return;
         bridgeRevision=result.revision; bridgeResults=[]; importedPack=result.pack;
@@ -483,7 +564,7 @@ function mount() {
   $('.compact').addEventListener('click',()=>presentCurrent?.('compact',true).catch(error=>status(error.message)));
   $('.continue').addEventListener('click',()=>presentCurrent?.(reviewMode,true).catch(error=>status(error.message)));
   $('.launch').addEventListener('click', () => {if(running&&presentCurrent){presentCurrent('details',true).catch(error=>status(error.message));return} $('.drawer').hidden = !$('.drawer').hidden;floating.layout(); });
-  $('.close').addEventListener('click', () => {if(running&&presentCurrent&&screen==='review'){presentCurrent('compact',true).catch(error=>status(error.message));return} $('.drawer').hidden = true; });
+  $('.close').addEventListener('click', () => {if(running&&presentCurrent&&screen==='review'&&!singleReview){presentCurrent('compact',true).catch(error=>status(error.message));return} $('.drawer').hidden = true; });
   $('.file').addEventListener('click', () => $('input[type=file]').click());
   $('input[type=file]').addEventListener('change', async event => {
     const input = event.currentTarget;const file = input.files?.[0]; if (!file) return;
@@ -501,14 +582,14 @@ function mount() {
     const file=trackingFile;$('.repair').disabled=true;
     try{
       if(persistent){const saved=await runtime.message({type:'clearTracking',file,projectId:owner});if(!saved.ok)throw new Error(saved.error)}
-      await start();
+      await start(trackingRetry);
     }catch(error){status(error.message)}finally{$('.repair').disabled=contextLost}
   });
   $('.reset').addEventListener('click',async()=>{
     if(running||starting)return;
     try{if(persistent){const saved=await runtime.message({type:'clearProgress'});if(!saved.ok){status(saved.error);return}}}catch(error){status(error.message);return}
-    sessionActive=false;sharedSummary=null;shadow.querySelectorAll('.shared-summary').forEach(node=>{node.hidden=true});$('.history-list').replaceChildren();status('已清除当前项目的审阅进度；正文不变，可重新导入审阅');
+    localPack=null;localDecisions=Object.create(null);sessionActive=false;sharedSummary=null;shadow.querySelectorAll('.shared-summary').forEach(node=>{node.hidden=true});$('.history-list').replaceChildren();status('已清除当前项目的审阅进度；正文不变，可重新导入审阅');
   });
-  $('.start').addEventListener('click', start);
+  $('.start').addEventListener('click', ()=>start());
   $('.stop').addEventListener('click', () => { cancelBulkConfirmation?.();batch.stop();++startEpoch; stopReason='user';pendingBridgeStart=false;cancelled = true; pendingAbort?.(); call('cancel', {}).catch(() => {}); showScreen('setup');$('.drawer').hidden=false;floating.layout();status('正在停止；已派发的项需核验实际结果。'); });
 }

@@ -8,7 +8,7 @@
 
 让在线 LaTeX 审阅，细到每个字符、每次决定。
 
-[![Release](https://img.shields.io/github/v/release/ZihanGuo1024/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1)
+[![Release](https://img.shields.io/github/v/release/ZihanGuo1024/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.11.0)
 [![CI](https://github.com/ZihanGuo1024/overleaf-agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/ZihanGuo1024/overleaf-agent-review/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-278262?style=flat-square)](LICENSE)
 [![Chrome](https://img.shields.io/badge/Chrome-Manifest_V3-456cb3?style=flat-square)](#安装)
@@ -16,7 +16,7 @@
 
 **简体中文** · [English](README.md)
 
-[下载扩展](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) · [连接 Agent](#本地-agent-连接) · [Agent 操作指南](docs/agent-guide.md) · [反馈问题](https://github.com/ZihanGuo1024/overleaf-agent-review/issues)
+[下载扩展](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.11.0) · [连接 Agent](#本地-agent-连接) · [Agent 操作指南](docs/agent-guide.md) · [反馈问题](https://github.com/ZihanGuo1024/overleaf-agent-review/issues)
 
 </div>
 
@@ -58,7 +58,7 @@ Agent 发来建议包，Overleaf 高亮变化的字符。**你可以接受、拒
 
 ## 安装
 
-1. 在 [Releases](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) 下载插件 ZIP 并解压。请选择插件安装包，不是 GitHub 自动生成的 Source code ZIP。
+1. 在 [Releases](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.11.0) 下载插件 ZIP 并解压。请选择插件安装包，不是 GitHub 自动生成的 Source code ZIP。
 2. 在 Chrome 打开 `chrome://extensions`，开启“开发者模式”。
 3. 点击“加载未打包的扩展程序”，选择解压后包含 `manifest.json` 的 `overleaf-agent-review` 文件夹。
 4. 打开 Overleaf 项目，刷新页面，切换到 **Code** 源码模式。
@@ -170,11 +170,19 @@ CLI 和建议包格式不绑定模型厂商。目前以 Codex 开发和验证流
 
 如果文件未能加载，当前建议会留在待处理队列。打开提示中的文件，切换到源码模式，点击 **重试定位** 即可继续。**跳过此项** 只对本轮的这一条生效。加载失败会中断“全部接受”，重试后需手动确认。见[多文件验证记录](docs/validation-v1.10.1.md)。
 
+### 回看已跳过的建议
+
+从 **审阅管理 → 查看已跳过建议** 或 **建议详情 → 已跳过** 打开列表。列表按当前审阅范围显示，每页 20 条。每条都标明建议包里的原始序号、文件路径、原文与修改后片段，以及最近一次跳过的原因。
+
+点 **重新定位** 只核对所选建议。能唯一匹配时会打开预览，点 **返回列表** 可以暂不处理。接受或拒绝后，这条建议会从列表移除。仍然找不到唯一匹配时，列表会更新原因。关闭列表即可继续之前的审阅。
+
+从 v1.11.0 起，扩展在本地保存跳过原因，不受最近 100 条处理记录的限制。旧版没有保存的原因无法补回。点 **恢复上次审阅** 会重新核对未确认的建议，再次跳过时会记下新的原因。见[验证记录](docs/validation-v1.11.0.md)。
+
 待确认建议不会锁住源码光标：你可以点其他位置正常编辑，正文变化时只更新高亮，不重新选中或滚回建议。当前原文失效时禁用接受；撤销这次手动编辑后，会重新定位并恢复接受。光标查找缓存当前正文及建议包的位置索引；正文未变时重复导航直接复用，正文或建议包变化时失效重建。恢复进度时按原文位置排序，并在预览和接受前核对对应字符，避免错位替换。见 [v1.5.2 验证记录](docs/validation-v1.5.2.md)。
 
 撤销已接受的修改后，对应建议会回到待审队列，数量及导航同步更新；其他已接受修改的位置记录继续保留。如果审阅已结束，或你在停止审阅期间撤销，点击“恢复上次审阅”即可根据当前打开文件的正文核对进度。拒绝决定仍保留，重做不会触发插件自动写入。见 [v1.5.3 验证记录](docs/validation-v1.5.3.md)。
 
-这些界面改进已包含在 v1.10.1 Release ZIP 中。更新扩展后重新加载，并刷新 Overleaf。
+这些界面改进已包含在 v1.11.0 Release ZIP 中。更新扩展后重新加载，并刷新 Overleaf。
 
 **上一项／下一项**按建议包顺序循环切换未决定项：最后一项的下一项是第一项，第一项的上一项是最后一项。两种界面的按钮和审阅卡片的 ↑／↓ 都采用这个循环；剩两项时，两个方向都到另一项；只剩一项时保持当前项。**光标上一处／光标下一处**在当前文件中，按实时修改字符的位置查找光标前后最近的可定位待处理建议，不按 JSON 顺序或行号寻找。切换只移动预览，不拒绝、不写入；暂不处理的项仍待确认，其他项处理后会回来。已接受／拒绝的项不参与导航。搜索期间正文、文件或光标变化时，请重新点击导航。
 

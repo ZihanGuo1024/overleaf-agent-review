@@ -125,3 +125,49 @@ test('10,000 suggestions stay paged across two scopes; shared counts update with
  const renewed=await f.send(2,{type:'reviewRenew',lease:b.lease});assert.equal(renewed.summary.pending,9999);
  console.log('10k two-tab scoped startup and decision sync:',Math.round(performance.now()-began),'ms');
 });
+
+test('skips survive worker restart, preserve scope and can be retried without replacing the pack',async()=>{
+ const f=fixture(),s=await f.start(1,''),items=f.catalog.items(project,s.pack.ref,0);
+ const codes=['original_missing','manual_skip','ambiguous_match'],initialEvents=f.events.length;
+ await f.send(1,{type:'saveSkips',lease:s.lease,skips:items.map(({reviewKey},i)=>({reviewKey,code:codes[i]}))});
+ assert.equal(f.events.length,initialEvents);
+ await f.send(1,{type:'reviewRelease',lease:s.lease});
+ f.restart();
+ const page=await f.send(1,{type:'skippedPage',file:'main.tex'});
+ assert.deepEqual(page.rows.map(r=>[r.sourceIndex,r.index,r.code]),[[0,0,codes[0]],[2,1,codes[2]]]);
+ const resume=await f.send(1,{type:'session'});
+ assert.equal(resume.summary.confirmed,0);
+ assert.equal(resume.initialCounts.skipped,0);
+ assert.deepEqual(resume.decidedIndexes,[]);
+ const request={type:'session',acquire:true,signature:page.signature,file:'main.tex',retryKey:items[2].reviewKey};
+ await assert.rejects(f.send(1,{...request,signature:'old'}),/已变化/);
+ await assert.rejects(f.send(1,{...request,file:'sections/other.tex'}),/已变化/);
+ const retry=await f.send(1,request);
+ assert.equal(retry.pack.count,3);assert.equal(retry.reviewPack.count,1);
+ assert.deepEqual(f.catalog.items(project,retry.reviewPack.ref,0),[{...items[2],sourceIndex:2}]);
+ await f.send(1,{type:'progress',lease:retry.lease,decision:{reviewKey:request.retryKey,state:'rejected'}});
+ await f.send(1,{type:'reviewRelease',lease:retry.lease});
+ await assert.rejects(f.send(1,request),/已变化/);
+ assert.equal((await f.send(1,{type:'skippedPage'})).total,2);
+ const saved=await f.send(1,{type:'session'});
+ assert.equal(saved.pack.count,3);assert.deepEqual(saved.decidedIndexes,[2]);
+ await f.send(1,{type:'clearProgress'});
+ assert.equal((await f.send(1,{type:'skippedPage'})).total,0);
+});
+
+test('skip batches require the correct tab and file and never overwrite user decisions',async()=>{
+ const f=fixture(),s=await f.start(1,'main.tex'),[a,b,c]=f.catalog.items(project,s.pack.ref,0);
+ const attempt=(...items)=>f.send(1,{type:'saveSkips',lease:s.lease,skips:items.map(({reviewKey})=>({reviewKey,code:'original_missing'}))});
+ await assert.rejects(attempt(a,b),/file mismatch/);
+ assert.equal((await f.send(1,{type:'skippedPage'})).total,0);
+ await assert.rejects(attempt(...Array(65).fill(a)),/batch/);
+ await assert.rejects(f.send(2,{type:'saveSkips',lease:s.lease,skips:[]}),{code:'review_lease_lost'});
+ await attempt(c);
+ await f.send(1,{type:'saveSkips',lease:s.lease,skips:[{reviewKey:c.reviewKey,code:'ambiguous_match'}]});
+ assert.equal((await f.send(1,{type:'skippedPage',lease:s.lease})).rows[0].code,'ambiguous_match');
+ for(const state of ['written','rejected','unknown']){
+  await f.send(1,{type:'progress',lease:s.lease,decision:{reviewKey:a.reviewKey,state}});
+  await assert.rejects(attempt(a),/skip record/);
+  assert.equal((await f.progress.load(project)).decisions[a.reviewKey].state,state);
+ }
+});

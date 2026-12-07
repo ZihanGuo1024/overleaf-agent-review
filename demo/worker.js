@@ -17,7 +17,7 @@ import TabReview from '../src/tabReview';
   if(message.type==='parse')return {ok:true,pack:catalog.parse(project,message.input)};
   if(message.type==='parseChunk')return{ok:true,pack:catalog.chunk(project,message)};
   if(message.type==='items')return{ok:true,items:catalog.items(project,message.ref,message.index)};
-  if(['session','progress','reviewRenew','reviewRelease','clearTracking','clearProgress'].includes(message.type))return review.handle(project,{tabId,clientId:message.clientId||'fixture-setup'},message);
+  if(['session','progress','skippedPage','saveSkips','reviewRenew','reviewRelease','clearTracking','clearProgress'].includes(message.type))return review.handle(project,{tabId,clientId:message.clientId||'fixture-setup'},message);
   if(message.type==='fixture-progress'){await progress.save(project,message);return {ok:true}}
   return {ok:false,error:'此演示使用消息模拟，不连接本机服务'};
  })();

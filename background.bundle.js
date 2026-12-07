@@ -102,7 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
-        manual_skip: "\u5DF2\u624B\u52A8\u8DF3\u8FC7",
+        manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
         diff_too_complex: "\u5B57\u7B26\u5DEE\u5F02\u8FC7\u4E8E\u590D\u6742\uFF0C\u8DF3\u8FC7",
@@ -2175,8 +2175,9 @@
           await done;
           return { changed: true, signature };
         }
-        async function save(project, { decision, journal = [] }) {
+        async function save(project, { decision, journal = [], skips = [] }) {
           const database = await db(), tx = database.transaction(["decisions", "bases", "edits"], "readwrite"), done = complete(tx);
+          for (const { reviewKey, code } of skips) tx.objectStore("decisions").put({ key: [project, reviewKey], project, state: "skipped", code });
           if (decision) tx.objectStore("decisions").put({ key: [project, decision.reviewKey], project, state: decision.state, code: decision.code || "" });
           for (const entry of journal) {
             const chunksStore = tx.objectStore("edits");
@@ -2315,6 +2316,56 @@
     }
   });
 
+  // src/skipped.js
+  var require_skipped = __commonJS({
+    "src/skipped.js"(exports, module) {
+      "use strict";
+      var pageSize = 20;
+      function previews({ original, replacement }) {
+        let offset = 0;
+        while (offset < original.length && original[offset] === replacement[offset]) offset++;
+        function excerpt(text) {
+          if (text.length <= 156) return text;
+          let start = Math.max(0, Math.min(offset - 52, text.length - 154));
+          if (/^[\uDC00-\uDFFF]$/.test(text[start])) start--;
+          const segment = text.slice(start, start + 154).replace(/[\uD800-\uDBFF]$/, "");
+          return (start ? "\u2026" : "") + segment + (start + segment.length < text.length ? "\u2026" : "");
+        }
+        return { original: excerpt(original), replacement: excerpt(replacement) };
+      }
+      function page(pack, decisions, file, requested = 0) {
+        const matches = [];
+        let index = 0;
+        for (const [sourceIndex, item] of (pack?.suggestions || []).entries()) {
+          if (file && item.file !== file) continue;
+          const record = decisions[item.reviewKey];
+          if (record?.state === "skipped") matches.push({ item, sourceIndex, index, code: record.code });
+          index++;
+        }
+        const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+        const current = Math.max(0, Math.min(pages - 1, Number.isInteger(requested) ? requested : 0));
+        const rows = matches.slice(current * pageSize, (current + 1) * pageSize).map(({ item, sourceIndex, index: index2, code }) => ({
+          sourceIndex,
+          index: index2,
+          code,
+          reviewKey: item.reviewKey,
+          file: item.file,
+          ...previews(item)
+        }));
+        return { rows, total: matches.length, page: current, pages };
+      }
+      function single(pack, decisions, file, key) {
+        const sourceIndex = pack.suggestions.findIndex((item2) => item2.reviewKey === key);
+        const item = pack.suggestions[sourceIndex];
+        if (!item || decisions[key]?.state !== "skipped" || file && file !== item.file) {
+          throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+        }
+        return { ...pack, suggestions: [{ ...item, sourceIndex }] };
+      }
+      module.exports = { page, single };
+    }
+  });
+
   // src/reviewCounts.js
   var require_reviewCounts = __commonJS({
     "src/reviewCounts.js"(exports, module) {
@@ -2351,6 +2402,7 @@
   var require_tabReview = __commonJS({
     "src/tabReview.js"(exports, module) {
       "use strict";
+      var Skipped = require_skipped();
       var Core2 = require_suggestions();
       var Counts = require_reviewCounts();
       function create({ progress: progress2, catalog: catalog2, storage, crypto: crypto2, broadcast = () => {
@@ -2439,9 +2491,28 @@
               const s = await state(project);
               return { ok: true, summary: summary(s), notAfter: now() + 5e3 };
             }
+            if (message.type === "skippedPage") {
+              const file = message.lease ? requireLease(rows, project, who, message.lease).file : message.file ? Core2.normalizePath(message.file) : "";
+              const s = await state(project);
+              return { ok: true, ...Skipped.page(s.pack, s.decisions, file, message.page), file, signature: s.signature };
+            }
+            if (message.type === "saveSkips") {
+              const l = requireLease(rows, project, who, message.lease), s = await state(project);
+              if (!Array.isArray(message.skips) || message.skips.length > 64) throw new Error("Invalid skip batch");
+              const skips = message.skips.map(({ reviewKey, code }) => {
+                const item = s.items.get(reviewKey), previous = s.decisions[reviewKey];
+                if (!item || typeof code !== "string" || !code || code.length > 96 || previous && previous.state !== "skipped") throw new Error("Invalid skip record");
+                owned(l, item.file);
+                return { reviewKey, code, state: "skipped" };
+              });
+              await progress2.save(project, { skips });
+              update(s, skips);
+              return { ok: true };
+            }
             if (message.type === "session") {
               await subscribe(project, who);
               let s = await state(project);
+              if (message.retryKey && (message.pack || message.signature !== s.signature)) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
               if (message.pack) {
                 const pack2 = message.pack.ref ? catalog2.get(project, message.pack.ref) : Core2.parsePack(message.pack);
                 if (pack2.projectId && pack2.projectId !== project) throw new Error("Project mismatch");
@@ -2463,10 +2534,10 @@
               if (!s.pack) throw new Error("\u5F53\u524D\u9879\u76EE\u6CA1\u6709\u4FDD\u5B58\u7684\u5EFA\u8BAE\u5305");
               const file = message.file ? Core2.normalizePath(message.file) : "";
               if (active(rows, project).some((l) => l.tabId !== who.tabId && conflict(l.file, file))) throw new Error("\u6B64\u6587\u4EF6\u5DF2\u5728\u5176\u4ED6\u6807\u7B7E\u9875\u5BA1\u9605\uFF1B\u8BF7\u4F7F\u7528\u4E0D\u540C\u6587\u4EF6\uFF0C\u6216\u5148\u505C\u6B62\u53E6\u4E00\u9875");
-              const pack = file ? { ...s.pack, suggestions: s.pack.suggestions.flatMap((i, index2) => i.file === file ? [{ ...i, sourceIndex: index2 }] : []) } : s.pack;
+              const pack = message.retryKey ? Skipped.single(s.pack, s.decisions, file, message.retryKey) : file ? { ...s.pack, suggestions: s.pack.suggestions.flatMap((i, index2) => i.file === file ? [{ ...i, sourceIndex: index2 }] : []) } : s.pack;
               if (!pack.suggestions.length) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u5BA1\u9605\u5EFA\u8BAE\uFF0C\u8BF7\u5207\u6362\u6587\u4EF6\u6216\u9009\u62E9\u5168\u90E8\u6587\u4EF6");
               catalog2.pin(project, full.ref, id);
-              const reviewPack = file ? catalog2.put(project, pack, s.signature + ":" + file) : full;
+              const reviewPack = message.retryKey ? catalog2.put(project, pack) : file ? catalog2.put(project, pack, s.signature + ":" + file) : full;
               catalog2.pin(project, reviewPack.ref, id);
               for (const [key, l] of Object.entries(rows)) if (l.tabId === who.tabId && key !== id) {
                 delete rows[key];
@@ -2494,7 +2565,7 @@
                 owned(l, item.file);
                 updates.push({ ...message.decision, file: item.file });
               }
-              await progress2.save(project, message);
+              await progress2.save(project, { decision: message.decision, journal: message.journal });
               update(s, updates);
               await emit(project, rows, s, updates);
               return { ok: true, summary: summary(s) };
@@ -2562,7 +2633,7 @@
       if (message.type === "parse") return { ok: true, pack: catalog.parse(projectId, message.input) };
       if (message.type === "parseChunk") return { ok: true, pack: catalog.chunk(projectId, message) };
       if (message.type === "items") return { ok: true, items: catalog.items(projectId, message.ref, message.index) };
-      if (["session", "progress", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
+      if (["session", "progress", "skippedPage", "saveSkips", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
         if (message.type === "clearTracking" && message.projectId !== projectId) throw new Error("Project mismatch");
         return review.handle(projectId, { tabId: sender.tab?.id, clientId: message.clientId }, message);
       }

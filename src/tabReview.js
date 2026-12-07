@@ -1,4 +1,5 @@
 'use strict';
+const Skipped=require('./skipped');
 const Core=require('./suggestions'),Counts=require('./reviewCounts');
 // One file owner at a time. Session storage survives MV3 worker suspension;
 // renewals are cheap and never read/re-hash the manuscript or suggestion pack.
@@ -28,8 +29,26 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
    const s=await state(project);
    return {ok:true,summary:summary(s),notAfter:now()+5000};
   }
+  if(message.type==='skippedPage'){
+   const file=message.lease ? requireLease(rows,project,who,message.lease).file : (message.file?Core.normalizePath(message.file):'');
+   const s=await state(project);
+   return {ok:true,...Skipped.page(s.pack,s.decisions,file,message.page),file,signature:s.signature};
+  }
+  if(message.type==='saveSkips'){
+   const l=requireLease(rows,project,who,message.lease),s=await state(project);
+   if(!Array.isArray(message.skips)||message.skips.length>64)throw new Error('Invalid skip batch');
+   const skips=message.skips.map(({reviewKey,code})=>{
+    const item=s.items.get(reviewKey),previous=s.decisions[reviewKey];
+    if(!item||typeof code!=='string'||!code||code.length>96||previous&&previous.state!=='skipped')throw new Error('Invalid skip record');
+    owned(l,item.file);
+    return {reviewKey,code,state:'skipped'};
+   });
+   // No project decision counts changed. Avoid broadcasting every skipped item.
+   await progress.save(project,{skips});update(s,skips);return {ok:true};
+  }
   if(message.type==='session'){
    await subscribe(project,who);let s=await state(project);
+   if(message.retryKey && (message.pack||message.signature!==s.signature))throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
    if(message.pack){
     const pack=message.pack.ref?catalog.get(project,message.pack.ref):Core.parsePack(message.pack);
     if(pack.projectId&&pack.projectId!==project)throw new Error('Project mismatch');
@@ -46,10 +65,10 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
    if(!s.pack)throw new Error('当前项目没有保存的建议包');
    const file=message.file?Core.normalizePath(message.file):'';
    if(active(rows,project).some(l=>l.tabId!==who.tabId&&conflict(l.file,file)))throw new Error('此文件已在其他标签页审阅；请使用不同文件，或先停止另一页');
-   const pack=file?{...s.pack,suggestions:s.pack.suggestions.flatMap((i,index)=>i.file===file?[{...i,sourceIndex:index}]:[])}:s.pack;
+   const pack=message.retryKey?Skipped.single(s.pack,s.decisions,file,message.retryKey):file?{...s.pack,suggestions:s.pack.suggestions.flatMap((i,index)=>i.file===file?[{...i,sourceIndex:index}]:[])}:s.pack;
    if(!pack.suggestions.length)throw new Error('当前文件没有审阅建议，请切换文件或选择全部文件');
    catalog.pin(project,full.ref,id);
-   const reviewPack=file?catalog.put(project,pack,s.signature+':'+file):full;catalog.pin(project,reviewPack.ref,id);
+   const reviewPack=message.retryKey?catalog.put(project,pack):file?catalog.put(project,pack,s.signature+':'+file):full;catalog.pin(project,reviewPack.ref,id);
    for(const [key,l] of Object.entries(rows))if(l.tabId===who.tabId&&key!==id){delete rows[key];catalog.release(key)}
    const lease=crypto.randomUUID();rows[id]={project,tabId:who.tabId,clientId:who.clientId,file,token:lease};await store(rows);
    const restored=Counts.restore(pack,saved.decisions);
@@ -59,7 +78,7 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
    const l=requireLease(rows,project,who,message.lease),s=await state(project),updates=[];
    for(const entry of message.journal||[]){owned(l,entry.file);for(const change of entry.decisions||[]){const item=s.items.get(change.reviewKey);if(item)owned(l,item.file);if(change.state==='pending'&&s.decisions[change.reviewKey]?.state==='written')updates.push({...change,file:item?.file})}}
    if(message.decision){const item=s.items.get(message.decision.reviewKey);if(!item)throw new Error('Suggestion no longer belongs to this pack');owned(l,item.file);updates.push({...message.decision,file:item.file})}
-   await progress.save(project,message);update(s,updates);await emit(project,rows,s,updates);return {ok:true,summary:summary(s)};
+   await progress.save(project,{decision:message.decision,journal:message.journal});update(s,updates);await emit(project,rows,s,updates);return {ok:true,summary:summary(s)};
   }
   if(message.type==='clearProgress'||message.type==='clearTracking'){
    const file=message.type==='clearTracking'?message.file:'';

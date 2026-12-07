@@ -19,7 +19,7 @@ async function run(pack, deps) {
   };
   const compact=result=>({...result,item:{id:result.item.id,file:result.item.file,reviewKey:result.item.reviewKey}});
   const total=pack.count ?? pack.suggestions.length;
-  let index=0, suspended=null;notify();
+  let index=0, suspended=null, revisit=null;notify();
   function reconcile(updates){
     for(const update of updates){
       if(update.state!=='pending')continue;
@@ -50,6 +50,11 @@ async function run(pack, deps) {
   deps.observe?.(reconcile);
   try{
   while(settled.size<total){
+    if(revisit && settled.has(revisit.target)){
+      deps.revisited?.(results.get(revisit.target));
+      index=revisit.from;
+      revisit=null;
+    }
     if(index>=total){index=0;while(settled.has(index))index++}
     if(settled.has(index)){index++;continue}
     deps.assertCurrent();
@@ -70,8 +75,32 @@ async function run(pack, deps) {
       if (halt(prepared.code)) throw Object.assign(new Error('审阅已停止'), { code: prepared.code, results:list() });
       index++;continue;
     }
-    const decision = await deps.review(item, prepared, { index, total, get remaining(){return total-finished.size}, get position(){return Counts.position(index,finished)}, isPending:i=>!finished.has(i), isDecided:item=>['written','rejected'].includes(deps.decisions?.[item.reviewKey]?.state) });
+    const decision = await deps.review(item, prepared, { index, total, single:Boolean(revisit||deps.single), get remaining(){return total-finished.size}, get position(){return Counts.position(index,finished)}, isPending:i=>!finished.has(i), isDecided:item=>['written','rejected'].includes(deps.decisions?.[item.reviewKey]?.state) });
     deps.assertCurrent();
+    if(decision.defer){
+      if(!revisit&&!deps.single)throw new Error('Invalid return to skipped list');
+      await deps.call('cancel',{});deps.assertCurrent();
+      if(deps.single)return list();
+      // Returning from the preview makes no decision. Restore the previous
+      // skip only if it had already left this run's pending queue.
+      if(revisit.previous)save(index,revisit.previous);
+      index=revisit.from;revisit=null;deps.revisited?.(null);
+      continue;
+    }
+    if(decision.revisit){
+      const {index:target,reviewKey}=decision.revisit;
+      if(revisit||deps.single||!Number.isInteger(target)||target<0||target>=total)throw new Error('Invalid revisit target');
+      const candidate=deps.itemAt?await deps.itemAt(target):pack.suggestions[target];
+      const saved=results.get(target) || deps.decisions?.[reviewKey];
+      if(!reviewKey||candidate.reviewKey!==reviewKey||saved?.state!=='skipped')throw new Error('Invalid skipped suggestion');
+      await deps.call('cancel',{});deps.assertCurrent();
+      const previous=results.get(target);
+      if(settled.delete(target)){
+        finished.delete(target);results.delete(target);states.delete(target);counts.skipped--;notify();
+      }
+      revisit={from:index,target,previous};
+      index=target;continue;
+    }
     if(unavailable.has(decision.skipped)){await recover(item,decision.skipped);continue}
     if(Number.isInteger(decision.navigate)){
       if(decision.navigate<0||decision.navigate>=total||finished.has(decision.navigate))throw new Error('无效的审阅导航目标');
@@ -106,6 +135,7 @@ async function run(pack, deps) {
     if (!verified && halt(code)) throw Object.assign(new Error('写入未确认，停止后续项'), { code, results:list() });
     index++;
   }
+  if(revisit)deps.revisited?.(results.get(revisit.target));
   return list();
   }finally{deps.observe?.(null)}
 }

@@ -40,8 +40,9 @@ function create(indexedDB,crypto){
   const prepared=await keys(pack),tx=database.transaction('packs','readwrite'),done=complete(tx);
   tx.objectStore('packs').put({key:project,project,pack:prepared,signature});await done;return {changed:true,signature};
  }
- async function save(project,{decision,journal=[]}){
+ async function save(project,{decision,journal=[],skips=[]}){
   const database=await db(),tx=database.transaction(['decisions','bases','edits'],'readwrite'),done=complete(tx);
+  for(const {reviewKey,code} of skips)tx.objectStore('decisions').put({key:[project,reviewKey],project,state:'skipped',code});
   if(decision)tx.objectStore('decisions').put({key:[project,decision.reviewKey],project,state:decision.state,code:decision.code||''});
   for(const entry of journal){
    const chunksStore=tx.objectStore('edits');

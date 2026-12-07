@@ -102,7 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
-        manual_skip: "\u5DF2\u624B\u52A8\u8DF3\u8FC7",
+        manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
         diff_too_complex: "\u5B57\u7B26\u5DEE\u5F02\u8FC7\u4E8E\u590D\u6742\uFF0C\u8DF3\u8FC7",
@@ -2263,6 +2263,22 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually while the file was unavailable",
+        "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
+        "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
+        "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u5DF2\u8DF3\u8FC7": "Skipped",
+        "\u67E5\u770B\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "View skipped suggestions",
+        "\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "Skipped suggestions",
+        "\u5173\u95ED\u5217\u8868": "Close list",
+        "\u4E0A\u4E00\u9875": "Previous page",
+        "\u4E0B\u4E00\u9875": "Next page",
+        "\u91CD\u65B0\u5B9A\u4F4D": "Locate again",
+        "\u8FD4\u56DE\u5217\u8868": "Back to list",
+        "\u6B63\u5728\u52A0\u8F7D\u2026": "Loading\u2026",
+        "\u5F53\u524D\u8303\u56F4\u6CA1\u6709\u5DF2\u8DF3\u8FC7\u7684\u5EFA\u8BAE": "No skipped suggestions in this scope.",
+        "\u91CD\u65B0\u5B9A\u4F4D\u53EA\u68C0\u67E5\u6240\u9009\u5EFA\u8BAE\uFF0C\u5199\u5165\u524D\u4ECD\u9700\u786E\u8BA4\u3002": "Locate again checks only the selected suggestion. Changes still require your approval.",
+        "\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868": "The pack or scope changed. Reopen the skipped list.",
         "\u6587\u4EF6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u5F53\u524D\u5EFA\u8BAE\u5DF2\u4FDD\u7559\u3002\u8BF7\u6253\u5F00\u5BF9\u5E94\u6587\u4EF6\u7684\u6E90\u7801\u540E\u91CD\u8BD5\u3002": "File not ready. This suggestion is still pending. Open the file in Code mode and retry.",
         "\u91CD\u8BD5\u5B9A\u4F4D": "Retry",
         "\u8DF3\u8FC7\u6B64\u9879": "Skip this item",
@@ -4704,7 +4720,7 @@
       function action(event) {
         if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
         const path = event.composedPath?.() || [event.target];
-        if (event.key === "Enter" && path.some((node) => node?.matches?.(".locate") || node?.matches?.(".search-navigation") || node?.matches?.(".perspective-button") || node?.matches?.(".bulk"))) return null;
+        if (event.key === "Enter" && path.some((node) => node?.matches?.(".return-skips") || node?.matches?.(".locate") || node?.matches?.(".search-navigation") || node?.matches?.(".perspective-button") || node?.matches?.(".bulk"))) return null;
         if (path.some((node) => node?.matches?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),.panel-drag,.panel-resize'))) return null;
         return { ArrowUp: "previous", ArrowDown: "next", Enter: "accept" }[event.key] || null;
       }

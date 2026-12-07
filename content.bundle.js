@@ -102,7 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
-        manual_skip: "\u5DF2\u624B\u52A8\u8DF3\u8FC7",
+        manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
         diff_too_complex: "\u5B57\u7B26\u5DEE\u5F02\u8FC7\u4E8E\u590D\u6742\uFF0C\u8DF3\u8FC7",
@@ -180,7 +180,7 @@
         };
         const compact = (result) => ({ ...result, item: { id: result.item.id, file: result.item.file, reviewKey: result.item.reviewKey } });
         const total = pack.count ?? pack.suggestions.length;
-        let index = 0, suspended = null;
+        let index = 0, suspended = null, revisit = null;
         notify();
         function reconcile(updates) {
           for (const update of updates) {
@@ -214,6 +214,11 @@
         deps.observe?.(reconcile);
         try {
           while (settled.size < total) {
+            if (revisit && settled.has(revisit.target)) {
+              deps.revisited?.(results.get(revisit.target));
+              index = revisit.from;
+              revisit = null;
+            }
             if (index >= total) {
               index = 0;
               while (settled.has(index)) index++;
@@ -256,12 +261,43 @@
               index++;
               continue;
             }
-            const decision = await deps.review(item, prepared, { index, total, get remaining() {
+            const decision = await deps.review(item, prepared, { index, total, single: Boolean(revisit || deps.single), get remaining() {
               return total - finished.size;
             }, get position() {
               return Counts.position(index, finished);
             }, isPending: (i) => !finished.has(i), isDecided: (item2) => ["written", "rejected"].includes(deps.decisions?.[item2.reviewKey]?.state) });
             deps.assertCurrent();
+            if (decision.defer) {
+              if (!revisit && !deps.single) throw new Error("Invalid return to skipped list");
+              await deps.call("cancel", {});
+              deps.assertCurrent();
+              if (deps.single) return list();
+              if (revisit.previous) save(index, revisit.previous);
+              index = revisit.from;
+              revisit = null;
+              deps.revisited?.(null);
+              continue;
+            }
+            if (decision.revisit) {
+              const { index: target, reviewKey } = decision.revisit;
+              if (revisit || deps.single || !Number.isInteger(target) || target < 0 || target >= total) throw new Error("Invalid revisit target");
+              const candidate = deps.itemAt ? await deps.itemAt(target) : pack.suggestions[target];
+              const saved = results.get(target) || deps.decisions?.[reviewKey];
+              if (!reviewKey || candidate.reviewKey !== reviewKey || saved?.state !== "skipped") throw new Error("Invalid skipped suggestion");
+              await deps.call("cancel", {});
+              deps.assertCurrent();
+              const previous = results.get(target);
+              if (settled.delete(target)) {
+                finished.delete(target);
+                results.delete(target);
+                states.delete(target);
+                counts.skipped--;
+                notify();
+              }
+              revisit = { from: index, target, previous };
+              index = target;
+              continue;
+            }
             if (unavailable.has(decision.skipped)) {
               await recover(item, decision.skipped);
               continue;
@@ -320,6 +356,7 @@
             if (!verified && halt(code)) throw Object.assign(new Error("\u5199\u5165\u672A\u786E\u8BA4\uFF0C\u505C\u6B62\u540E\u7EED\u9879"), { code, results: list() });
             index++;
           }
+          if (revisit) deps.revisited?.(results.get(revisit.target));
           return list();
         } finally {
           deps.observe?.(null);
@@ -489,6 +526,22 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually while the file was unavailable",
+        "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
+        "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
+        "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u5DF2\u8DF3\u8FC7": "Skipped",
+        "\u67E5\u770B\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "View skipped suggestions",
+        "\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "Skipped suggestions",
+        "\u5173\u95ED\u5217\u8868": "Close list",
+        "\u4E0A\u4E00\u9875": "Previous page",
+        "\u4E0B\u4E00\u9875": "Next page",
+        "\u91CD\u65B0\u5B9A\u4F4D": "Locate again",
+        "\u8FD4\u56DE\u5217\u8868": "Back to list",
+        "\u6B63\u5728\u52A0\u8F7D\u2026": "Loading\u2026",
+        "\u5F53\u524D\u8303\u56F4\u6CA1\u6709\u5DF2\u8DF3\u8FC7\u7684\u5EFA\u8BAE": "No skipped suggestions in this scope.",
+        "\u91CD\u65B0\u5B9A\u4F4D\u53EA\u68C0\u67E5\u6240\u9009\u5EFA\u8BAE\uFF0C\u5199\u5165\u524D\u4ECD\u9700\u786E\u8BA4\u3002": "Locate again checks only the selected suggestion. Changes still require your approval.",
+        "\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868": "The pack or scope changed. Reopen the skipped list.",
         "\u6587\u4EF6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u5F53\u524D\u5EFA\u8BAE\u5DF2\u4FDD\u7559\u3002\u8BF7\u6253\u5F00\u5BF9\u5E94\u6587\u4EF6\u7684\u6E90\u7801\u540E\u91CD\u8BD5\u3002": "File not ready. This suggestion is still pending. Open the file in Code mode and retry.",
         "\u91CD\u8BD5\u5B9A\u4F4D": "Retry",
         "\u8DF3\u8FC7\u6B64\u9879": "Skip this item",
@@ -759,7 +812,7 @@
       function action(event) {
         if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
         const path = event.composedPath?.() || [event.target];
-        if (event.key === "Enter" && path.some((node) => node?.matches?.(".locate") || node?.matches?.(".search-navigation") || node?.matches?.(".perspective-button") || node?.matches?.(".bulk"))) return null;
+        if (event.key === "Enter" && path.some((node) => node?.matches?.(".return-skips") || node?.matches?.(".locate") || node?.matches?.(".search-navigation") || node?.matches?.(".perspective-button") || node?.matches?.(".bulk"))) return null;
         if (path.some((node) => node?.matches?.('input,textarea,select,[contenteditable]:not([contenteditable="false"]),.panel-drag,.panel-resize'))) return null;
         return { ArrowUp: "previous", ArrowDown: "next", Enter: "accept" }[event.key] || null;
       }
@@ -939,6 +992,14 @@
 *{box-sizing:border-box}[hidden]{display:none!important}
 button,input,select,textarea{font:inherit;color:inherit}button{border:1px solid var(--line);border-radius:7px;background:white;padding:7px 11px;cursor:pointer;white-space:nowrap;line-height:1.4}
 .bulk{color:var(--green);border-color:#b8cec4}.bulk-confirm{width:min(420px,calc(100vw - 32px));border:1px solid var(--line);border-radius:10px;padding:22px;color:inherit;box-shadow:0 12px 48px #14253630}.bulk-confirm::backdrop{background:#14253666}.bulk-confirm h2{font-size:16px;margin:0 0 14px}.bulk-summary{margin:0 0 10px;line-height:1.7}.bulk-scope{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;color:var(--muted)}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.setup-skips{width:100%;text-align:left;color:var(--green);font-weight:550;padding:11px 12px}
+.skip-dialog{width:min(540px,calc(100vw - 32px));max-height: min(690px,85vh);padding:18px 20px 12px;border:1px solid var(--line);border-radius:12px;color:inherit;box-shadow:0 14px 56px #14253635}
+.skip-dialog[open]{display:flex;flex-direction:column}.skip-dialog::backdrop{background:#14253652}
+.skip-row,.skip-pages{display:flex;align-items:center;gap:10px}.skip-row h2{margin:0;font-size:16px}.skip-count{background:#eaf4ee;color:var(--green);padding:2px 8px;border-radius:12px;font-weight:600}.skip-close{margin-left:auto;padding:3px 9px;font-size:16px}
+.skip-message{font-size:12px;color:#526173;margin:8px 0 12px}.skip-list{overflow:auto;overscroll-behavior:contain;min-height:0}.skip-list article{border-top:1px solid var(--line);padding:14px 0}
+.skip-list strong{color:#844819;font-size:13px;font-weight:600;overflow-wrap:anywhere}.skip-list button{margin-left:auto;color:var(--green);border-color:#bad4c7;font-size:12px;padding:5px 10px}
+.skip-list .path{margin:0 0 8px;overflow-wrap:anywhere}.skip-text{display:grid;gap:2px}.skip-text pre{margin:0;padding:6px 9px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,monospace;background:#fcf3ef;color:#7b4029;border-radius:4px}.skip-text pre+pre{color:#14573e;background:#edf7f0}
+.skip-text pre:before{content:'\u2212 ';font-weight:bold}.skip-text pre+pre:before{content:'+ '}.skip-pages{justify-content:space-between;padding-top:10px;border-top:1px solid var(--line);font-size:12px}
 button:hover:not(:disabled){background:#f3f7f5;border-color:#b8cec4}button:disabled{opacity:.4;cursor:default}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid #78a997;outline-offset:2px}
 .primary,.launch{background:var(--green);border-color:var(--green);color:white}.primary:hover:not(:disabled),.launch:hover{background:#125439;border-color:#125439}.launch{box-shadow:0 4px 18px #18352925}
@@ -961,6 +1022,125 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
 @container (max-height:350px){.review-footer{padding-top:6px;padding-bottom:8px}.keyboard-help{display:none}.search-bar{padding-top:5px;padding-bottom:5px}.head{padding-top:8px;padding-bottom:8px}}
 `;
       module.exports = { css };
+    }
+  });
+
+  // src/skipped.js
+  var require_skipped = __commonJS({
+    "src/skipped.js"(exports, module) {
+      "use strict";
+      var pageSize = 20;
+      function previews({ original, replacement }) {
+        let offset = 0;
+        while (offset < original.length && original[offset] === replacement[offset]) offset++;
+        function excerpt(text) {
+          if (text.length <= 156) return text;
+          let start = Math.max(0, Math.min(offset - 52, text.length - 154));
+          if (/^[\uDC00-\uDFFF]$/.test(text[start])) start--;
+          const segment = text.slice(start, start + 154).replace(/[\uD800-\uDBFF]$/, "");
+          return (start ? "\u2026" : "") + segment + (start + segment.length < text.length ? "\u2026" : "");
+        }
+        return { original: excerpt(original), replacement: excerpt(replacement) };
+      }
+      function page(pack, decisions, file, requested = 0) {
+        const matches = [];
+        let index = 0;
+        for (const [sourceIndex, item] of (pack?.suggestions || []).entries()) {
+          if (file && item.file !== file) continue;
+          const record = decisions[item.reviewKey];
+          if (record?.state === "skipped") matches.push({ item, sourceIndex, index, code: record.code });
+          index++;
+        }
+        const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+        const current = Math.max(0, Math.min(pages - 1, Number.isInteger(requested) ? requested : 0));
+        const rows = matches.slice(current * pageSize, (current + 1) * pageSize).map(({ item, sourceIndex, index: index2, code }) => ({
+          sourceIndex,
+          index: index2,
+          code,
+          reviewKey: item.reviewKey,
+          file: item.file,
+          ...previews(item)
+        }));
+        return { rows, total: matches.length, page: current, pages };
+      }
+      function single(pack, decisions, file, key) {
+        const sourceIndex = pack.suggestions.findIndex((item2) => item2.reviewKey === key);
+        const item = pack.suggestions[sourceIndex];
+        if (!item || decisions[key]?.state !== "skipped" || file && file !== item.file) {
+          throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+        }
+        return { ...pack, suggestions: [{ ...item, sourceIndex }] };
+      }
+      module.exports = { page, single };
+    }
+  });
+
+  // src/skippedPanel.js
+  var require_skippedPanel = __commonJS({
+    "src/skippedPanel.js"(exports, module) {
+      "use strict";
+      var Core2 = require_suggestions();
+      function create({ dialog, readPage, retry, t }) {
+        const find = (selector) => dialog.querySelector(selector);
+        const list = find(".skip-list"), message = find(".skip-message");
+        const previous = find(".skip-previous"), next = find(".skip-next");
+        let page = 0, generation = 0, scrollTop = 0;
+        function close() {
+          generation++;
+          if (dialog.open) dialog.close();
+        }
+        async function show(requested = 0, feedback = "", restoreScroll = false) {
+          const own = ++generation;
+          if (!dialog.open) dialog.showModal();
+          previous.disabled = next.disabled = true;
+          find(".skip-pages").hidden = true;
+          list.replaceChildren();
+          find(".skip-count").textContent = "";
+          find(".skip-page").textContent = "";
+          message.textContent = t("\u6B63\u5728\u52A0\u8F7D\u2026");
+          try {
+            const data = await readPage(requested);
+            if (own !== generation || !dialog.open) return;
+            if (!data.ok) throw new Error(data.error);
+            page = data.page;
+            message.textContent = feedback || (data.total ? t("\u91CD\u65B0\u5B9A\u4F4D\u53EA\u68C0\u67E5\u6240\u9009\u5EFA\u8BAE\uFF0C\u5199\u5165\u524D\u4ECD\u9700\u786E\u8BA4\u3002") : t("\u5F53\u524D\u8303\u56F4\u6CA1\u6709\u5DF2\u8DF3\u8FC7\u7684\u5EFA\u8BAE"));
+            find(".skip-count").textContent = String(data.total);
+            find(".skip-page").textContent = page + 1 + " / " + data.pages;
+            find(".skip-pages").hidden = data.pages < 2;
+            previous.disabled = page === 0;
+            next.disabled = page + 1 === data.pages;
+            for (const row of data.rows) {
+              const entry = document.createElement("article");
+              entry.innerHTML = '<div class="skip-row"><strong></strong><button></button></div><div class="path"></div><div class="skip-text"><pre></pre><pre></pre></div>';
+              entry.querySelector("strong").textContent = t(Core2.skipped[row.code] || "\u5DF2\u8DF3\u8FC7\uFF1A" + row.code);
+              entry.querySelector(".path").textContent = "#" + (row.sourceIndex + 1) + " \xB7 " + row.file;
+              const [before, after] = entry.querySelectorAll("pre");
+              before.textContent = row.original;
+              after.textContent = row.replacement || t("\uFF08\u5220\u9664\u6B64\u6BB5\uFF09");
+              before.setAttribute("aria-label", t("\u539F\u6587"));
+              after.setAttribute("aria-label", t("\u5EFA\u8BAE\u4FEE\u6539"));
+              const button = entry.querySelector("button");
+              button.textContent = t("\u91CD\u65B0\u5B9A\u4F4D");
+              button.onclick = () => {
+                if (generation !== own) return;
+                scrollTop = list.scrollTop;
+                close();
+                retry({ ...row, signature: data.signature, scope: data.file });
+              };
+              list.append(entry);
+            }
+            list.scrollTop = restoreScroll && requested === page ? scrollTop : 0;
+          } catch (error) {
+            if (generation === own) message.textContent = t(error.message);
+          }
+        }
+        previous.onclick = () => show(page - 1);
+        next.onclick = () => show(page + 1);
+        find(".skip-close").onclick = close;
+        dialog.addEventListener("cancel", close);
+        return { show, close, returnToList: (feedback) => show(page, feedback, true) };
+      }
+      module.exports = { create };
     }
   });
 
@@ -1031,6 +1211,8 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
   var ExtensionRuntime = require_extensionRuntime();
   var PageModal = require_pageModal();
   var PanelStyles = require_panelStyles();
+  var Skipped = require_skipped();
+  var SkippedPanel = require_skippedPanel();
   var BulkAcceptance = require_bulkAcceptance();
   if (!document.querySelector("[data-suggestion-importer]")) mount();
   function mount() {
@@ -1040,15 +1222,19 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
     const shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `<style>${PanelStyles.css}${Floating.css}${Keyboard.css}${Diff.css}</style>
 <section class="drawer" data-screen="setup" hidden>
- <div class="head"><strong>\u5BA1\u9605\u7BA1\u7406</strong><div class="session-toolbar" hidden><button class="compact">\u7CBE\u7B80 \u2199</button><button class="back">\u7BA1\u7406</button><button class="continue" hidden>\u7EE7\u7EED\u5BA1\u9605</button><button class="stop" hidden>\u505C\u6B62</button></div><select class="language" aria-label="\u8BED\u8A00"><option value="zh-CN">\u4E2D\u6587</option><option value="en">English</option></select><button class="close" aria-label="\u6536\u8D77">\xD7</button></div>
+ <div class="head"><strong>\u5BA1\u9605\u7BA1\u7406</strong><div class="session-toolbar" hidden><button class="compact">\u7CBE\u7B80 \u2199</button><button class="back">\u7BA1\u7406</button><button class="view-skips review-skips">\u5DF2\u8DF3\u8FC7</button><button class="continue" hidden>\u7EE7\u7EED\u5BA1\u9605</button><button class="stop" hidden>\u505C\u6B62</button></div><select class="language" aria-label="\u8BED\u8A00"><option value="zh-CN">\u4E2D\u6587</option><option value="en">English</option></select><button class="close" aria-label="\u6536\u8D77">\xD7</button></div>
  <div class="body"><div class="setup-view">
   <section class="setup-section"><div class="section-heading"><h2>Agent \u8FDE\u63A5</h2><span class="bridge-status" role="status">\u672A\u8FDE\u63A5</span></div><div class="connection-row"><input class="bridge-token" aria-label="\u672C\u5730\u8FDE\u63A5\u914D\u5BF9\u4EE4\u724C" type="password" placeholder="\u672C\u5730\u8FDE\u63A5\u914D\u5BF9\u4EE4\u724C" autocomplete="off"><button class="connect">\u8FDE\u63A5</button><button class="disconnect" hidden>\u65AD\u5F00</button></div></section>
   <section class="setup-section"><div class="section-heading"><h2>\u5EFA\u8BAE\u5305</h2></div><div class="setup-message message" role="status" aria-live="polite">\u7B49\u5F85\u5BFC\u5165\u5EFA\u8BAE\u5305</div><p class="shared-summary muted" hidden></p><label class="label" for="review-scope">\u5BA1\u9605\u8303\u56F4</label><select id="review-scope"><option value="current">\u5F53\u524D\u6587\u4EF6\uFF08\u591A\u6807\u7B7E\u9875\uFF09</option><option value="all">\u5168\u90E8\u6587\u4EF6\uFF08\u5355\u6807\u7B7E\u9875\uFF09</option></select><div class="setup-actions"><button class="primary start">\u5F00\u59CB\u5BA1\u9605</button><button class="resume">\u6062\u590D\u4E0A\u6B21\u5BA1\u9605</button></div></section>
   <details class="json-import"><summary>\u7528 JSON \u5BFC\u5165</summary><p class="muted">\u7C98\u8D34\u5EFA\u8BAE\u5305\uFF0C\u6216\u9009\u62E9 JSON \u6587\u4EF6\uFF1B\u5BFC\u5165\u540E\u70B9\u51FB\u5F00\u59CB\u5BA1\u9605\u3002</p><label class="label" for="pack">\u5EFA\u8BAE\u5305 JSON</label><textarea id="pack" spellcheck="false" placeholder="\u7C98\u8D34 Agent \u751F\u6210\u7684\u5EFA\u8BAE\u5305"></textarea><input type="file" accept=".json,application/json" hidden><div class="toolbar"><button class="file">\u9009\u62E9 JSON \u6587\u4EF6</button></div></details>
-  <details class="history-details"><summary>\u6700\u8FD1\u5904\u7406\u8BB0\u5F55</summary><div class="history-list"></div></details><button class="reset text-button">\u6E05\u9664\u8FDB\u5EA6</button><p class="footer">\u9010\u9879\u786E\u8BA4\u540E\u5199\u5165\uFF0C\u53EF\u5728 Overleaf \u64A4\u9500\u3002</p>
+  <button class="view-skips setup-skips">\u67E5\u770B\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE</button><details class="history-details"><summary>\u6700\u8FD1\u5904\u7406\u8BB0\u5F55</summary><div class="history-list"></div></details><button class="reset text-button">\u6E05\u9664\u8FDB\u5EA6</button><p class="footer">\u9010\u9879\u786E\u8BA4\u540E\u5199\u5165\uFF0C\u53EF\u5728 Overleaf \u64A4\u9500\u3002</p>
  </div><div class="review-view" hidden><div class="message review-message" role="status" aria-live="polite">\u7B49\u5F85\u5BFC\u5165\u5EFA\u8BAE\u5305</div><button class="repair" hidden>\u91CD\u65B0\u5EFA\u7ACB\u5B9A\u4F4D\uFF08\u4FDD\u7559\u51B3\u5B9A\uFF09</button><div class="pending"></div></div></div>
  <button class="resize" aria-label="\u62D6\u52A8\u53F3\u4E0B\u89D2\u8C03\u6574\u5927\u5C0F\uFF1B\u65B9\u5411\u952E\u5FAE\u8C03" title="\u62D6\u52A8\u53F3\u4E0B\u89D2\u8C03\u6574\u5927\u5C0F\uFF1B\u65B9\u5411\u952E\u5FAE\u8C03"></button>
-</section><button class="launch">\u5BFC\u5165\u4FEE\u6539\u5EFA\u8BAE</button><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">\u5168\u90E8\u63A5\u53D7\u5269\u4F59\u5EFA\u8BAE\uFF1F</h2><p class="bulk-summary"></p><p class="muted">\u6BCF\u9879\u4ECD\u4F1A\u6838\u5BF9\u6700\u65B0\u539F\u6587\uFF1B\u8FC7\u65F6\u6216\u4E0D\u552F\u4E00\u7684\u5EFA\u8BAE\u4F1A\u8DF3\u8FC7\u3002\u6267\u884C\u4E2D\u53EF\u4EE5\u70B9\u51FB\u505C\u6B62\u3002</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>\u53D6\u6D88</button><button class="primary bulk-confirm-accept">\u786E\u8BA4\u5168\u90E8\u63A5\u53D7</button></div></dialog>`;
+</section><button class="launch">\u5BFC\u5165\u4FEE\u6539\u5EFA\u8BAE</button><dialog class="skip-dialog" aria-labelledby="skip-title">
+ <div class="skip-row"><h2 id="skip-title">\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE</h2><span class="skip-count"></span><button class="skip-close" aria-label="\u5173\u95ED\u5217\u8868" autofocus>\xD7</button></div>
+ <p class="skip-message" role="status"></p><div class="skip-list"></div>
+ <div class="skip-pages" hidden><button class="skip-previous">\u4E0A\u4E00\u9875</button><span class="skip-page"></span><button class="skip-next">\u4E0B\u4E00\u9875</button></div>
+</dialog><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">\u5168\u90E8\u63A5\u53D7\u5269\u4F59\u5EFA\u8BAE\uFF1F</h2><p class="bulk-summary"></p><p class="muted">\u6BCF\u9879\u4ECD\u4F1A\u6838\u5BF9\u6700\u65B0\u539F\u6587\uFF1B\u8FC7\u65F6\u6216\u4E0D\u552F\u4E00\u7684\u5EFA\u8BAE\u4F1A\u8DF3\u8FC7\u3002\u6267\u884C\u4E2D\u53EF\u4EE5\u70B9\u51FB\u505C\u6B62\u3002</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>\u53D6\u6D88</button><button class="primary bulk-confirm-accept">\u786E\u8BA4\u5168\u90E8\u63A5\u53D7</button></div></dialog>`;
     document.body.append(host);
     PageModal.watch({ document, window, onChange: (blocked) => {
       host.hidden = blocked;
@@ -1056,7 +1242,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
     const $ = (selector) => shadow.querySelector(selector);
     const capability = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("");
     const persistent = typeof chrome !== "undefined" && !!chrome.runtime?.id;
-    let contextLost = false, trackingFile = null, stopReason = null, reviewMode = "compact", presentCurrent = null, fullContext = false, searchQuery = "";
+    let contextLost = false, trackingFile = null, trackingRetry = null, stopReason = null, reviewMode = "compact", presentCurrent = null, fullContext = false, searchQuery = "";
     const extension = ExtensionRuntime.create(() => typeof chrome === "undefined" ? null : chrome, onContextInvalidated);
     const runtime = { check: extension.check, storage: extension.storage, message: (body) => extension.message({ ...body, clientId: capability }) };
     let reviewLease = null, reviewFile = "", lastRenew = 0, sharedSummary = null, pendingBridgeStart = false;
@@ -1129,7 +1315,39 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
     floating.layout();
     const batch = BulkAcceptance.create();
     let cancelBulkConfirmation = null;
-    let screen = "setup";
+    let screen = "setup", revisitCurrent = null, singleReview = false;
+    let localPack = null, localDecisions = /* @__PURE__ */ Object.create(null), skipBuffer = [];
+    let revisitResult = null;
+    async function flushSkips() {
+      if (!skipBuffer.length) return;
+      const skips = skipBuffer.splice(0);
+      const saved = await runtime.message({ type: "saveSkips", lease: reviewLease, skips });
+      if (!saved.ok) throw Object.assign(new Error(saved.error), { code: saved.code });
+    }
+    async function skippedPage(page) {
+      let file = running ? reviewFile : "";
+      if (!running && $("#review-scope").value === "current") {
+        file = (await call("project", {})).file;
+        if (!file) throw new Error("\u6E90\u7801\u7F16\u8F91\u5668\u672A\u5C31\u7EEA");
+      }
+      if (!persistent) return { ok: true, ...Skipped.page(localPack, localDecisions, file, page), file };
+      return runtime.message({ type: "skippedPage", lease: reviewLease, file, page });
+    }
+    function feedback(result) {
+      if (!result?.state) return "";
+      return t(result.state === "written" ? "\u5DF2\u5199\u5165" : result.state === "rejected" ? "\u5DF2\u62D2\u7EDD" : Core.skipped[result.code] || "\u5DF2\u8DF3\u8FC7\uFF1A" + result.code);
+    }
+    const skipPanel = SkippedPanel.create({ dialog: $(".skip-dialog"), t, readPage: skippedPage, retry: (row) => {
+      if (running) revisitCurrent?.(row);
+      else start(row);
+    } });
+    for (const button of shadow.querySelectorAll(".view-skips")) button.onclick = () => {
+      if (!starting && !batch.active && (!running || revisitCurrent)) skipPanel.show();
+    };
+    function skipControls() {
+      $(".review-skips").hidden = screen !== "review" || batch.active || singleReview;
+      for (const button of shadow.querySelectorAll(".view-skips")) button.disabled = contextLost || starting || running && !revisitCurrent;
+    }
     function showScreen(next) {
       const changed = screen !== next;
       screen = next;
@@ -1141,6 +1359,11 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       $(".compact").hidden = screen !== "review" || !running || batch.active;
       $(".continue").hidden = screen !== "setup" || !running || batch.active;
       $(".back").hidden = screen !== "review" || batch.active;
+      if (singleReview) {
+        $(".back").hidden = true;
+        $(".compact").hidden = true;
+      }
+      skipControls();
       setUI($(".head strong"), screen === "review" ? "\u5EFA\u8BAE\u8BE6\u60C5" : "\u5BA1\u9605\u7BA1\u7406");
       if (changed) $(".body").scrollTop = 0;
       if (presentCurrent && screen === "setup") presentCurrent("setup").catch((error) => status(error.message));
@@ -1219,6 +1442,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       setUI($(".bridge-status"), ExtensionRuntime.message);
     }
     function onContextInvalidated() {
+      skipPanel.close();
       cancelBulkConfirmation?.();
       batch.stop();
       contextLost = true;
@@ -1248,8 +1472,11 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       if (!languageTouched) changeLanguage(saved.reviewLanguage || "zh-CN");
     }).catch(() => {
     });
-    function unavailable(item, { position, remaining }) {
+    async function unavailable(item, { position, remaining }) {
       batch.stop();
+      await flushSkips();
+      assertCurrent();
+      revisitCurrent = null;
       showScreen("review");
       $(".compact").hidden = true;
       $(".back").hidden = true;
@@ -1354,7 +1581,15 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
             navigateSearch(event.shiftKey ? -1 : 1);
           }
         });
-        findSuggestions();
+        if (options.single) {
+          card.querySelector(".search-bar").hidden = true;
+          card.querySelectorAll(".nav-group,.bulk").forEach((node) => node.hidden = true);
+          const back = document.createElement("button");
+          back.className = "return-skips";
+          setUI(back, "\u8FD4\u56DE\u5217\u8868");
+          back.onclick = () => finish(void 0, staleCode, void 0, void 0, !staleCode);
+          card.querySelector(".navigation").append(back);
+        } else findSuggestions();
         const context = card.querySelector(".context"), comparison = card.querySelector(".combined");
         const conciseButton = card.querySelector(".concise"), fullButton = card.querySelector(".full");
         function contextPerspective() {
@@ -1407,7 +1642,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         renderDiff();
         const help = document.createElement("p");
         help.className = "muted keyboard-help";
-        setUI(help, "\u2191 \u4E0A\u4E00\u9879 \xB7 \u2193 \u4E0B\u4E00\u9879 \xB7 Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09");
+        setUI(help, options.single ? "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09" : "\u2191 \u4E0A\u4E00\u9879 \xB7 \u2193 \u4E0B\u4E00\u9879 \xB7 Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09");
         card.querySelector(".review-footer").append(help);
         const refresh = () => {
           renderDiff();
@@ -1445,7 +1680,14 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           setUI($(".launch"), mode === "compact" ? "\u8BE6\u60C5 \u2197" : "\u5BFC\u5165\u4FEE\u6539\u5EFA\u8BAE");
         }
         presentCurrent = present;
-        function finish(accepted, skipped, navigate2) {
+        revisitCurrent = options.single ? null : (row) => {
+          if (settled || navigating) return;
+          showScreen("review");
+          reviewMode = "details";
+          finish(void 0, void 0, void 0, row);
+        };
+        skipControls();
+        function finish(accepted, skipped, navigate2, revisit, defer) {
           if (settled) return;
           cancelBulkConfirmation?.();
           settled = true;
@@ -1457,10 +1699,12 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           card.querySelectorAll("button").forEach((button) => {
             button.disabled = true;
           });
-          resolve({ accepted, skipped, token, navigate: navigate2 });
+          revisitCurrent = null;
+          skipControls();
+          resolve({ accepted, skipped, token, navigate: navigate2, revisit, defer });
         }
         async function navigate(direction, fromCursor, searchTarget) {
-          if (settled || navigating) return;
+          if (settled || navigating || options.single) return;
           navigating = true;
           clearTimeout(timer);
           card.querySelectorAll("button").forEach((button) => {
@@ -1559,7 +1803,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           }
         }
         async function acceptRemaining() {
-          if (settled || navigating || cancelBulkConfirmation) return;
+          if (settled || navigating || cancelBulkConfirmation || options.single) return;
           const indexes = BulkAcceptance.plan(options.total, options.isPending), scope = reviewFile || t("\u5168\u90E8\u6587\u4EF6\uFF08\u5355\u6807\u7B7E\u9875\uFF09");
           setUI($(".bulk-summary"), "\u5C06\u63A5\u53D7 " + indexes.length + " \u9879\u5269\u4F59\u5EFA\u8BAE\u3002");
           const file = document.createElement("span");
@@ -1660,7 +1904,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
                 card.querySelector(".accept").disabled = true;
                 card.querySelector(".bulk").disabled = true;
                 await present("details");
-                status("\u5F53\u524D\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u6B64\u9879\u5DF2\u5931\u6548\uFF1B\u53EF\u7EE7\u7EED\u7F16\u8F91\uFF0C\u70B9\u51FB\u5BFC\u822A\u540E\u8DF3\u8FC7");
+                status(options.single ? "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D" : "\u5F53\u524D\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u6B64\u9879\u5DF2\u5931\u6548\uFF1B\u53EF\u7EE7\u7EED\u7F16\u8F91\uFF0C\u70B9\u51FB\u5BFC\u822A\u540E\u8DF3\u8FC7");
                 timer = setTimeout(poll, 300);
                 return;
               }
@@ -1702,6 +1946,11 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       });
     }
     async function record(result) {
+      if (!persistent) localDecisions[result.item.reviewKey] = { state: result.state, code: result.code };
+      else if (result.state === "skipped" && !Runner.halt(result.code)) {
+        skipBuffer.push({ reviewKey: result.item.reviewKey, code: result.code });
+        if (skipBuffer.length >= 64) await flushSkips();
+      }
       if (persistent && ["written", "rejected", "unknown"].includes(result.state)) {
         const saved = await runtime.message({ type: "progress", lease: reviewLease, decision: { reviewKey: result.item.reviewKey, state: result.state, code: result.code } });
         if (!saved.ok) throw Object.assign(new Error("\u4FDD\u5B58\u5BA1\u9605\u51B3\u5B9A\u5931\u8D25\uFF1A" + saved.error), { code: saved.code || "review_lease_lost" });
@@ -1733,33 +1982,43 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       if (!response.ok) throw new Error(response.error);
       return response.pack;
     }
-    async function start() {
+    async function start(retry = null) {
       if (contextLost || running || starting) return;
       const epoch = ++startEpoch;
       starting = true;
+      skipPanel.close();
+      skipControls();
       $(".start").disabled = true;
       trackingFile = null;
+      trackingRetry = null;
       $(".repair").hidden = true;
       status("\u6B63\u5728\u51C6\u5907\u5BA1\u9605\u2026");
       let pack, searchIndex, batchCompleted = false, session = { decisions: {}, ledgers: {} };
       try {
-        pack = await parseInput(importedPack || $("#pack").value);
+        if (!retry) pack = await parseInput(importedPack || $("#pack").value);
         const current = await call("project", {});
         if (!current.ok || !current.projectId) throw new Error("\u8BF7\u5148\u6253\u5F00 Overleaf \u9879\u76EE");
-        if (pack.projectId && pack.projectId !== current.projectId) throw new Error("\u5EFA\u8BAE\u5305\u5C5E\u4E8E\u5176\u4ED6\u9879\u76EE\uFF0C\u6CA1\u6709\u5199\u5165");
+        if (pack?.projectId && pack.projectId !== current.projectId) throw new Error("\u5EFA\u8BAE\u5305\u5C5E\u4E8E\u5176\u4ED6\u9879\u76EE\uFF0C\u6CA1\u6709\u5199\u5165");
         if (epoch !== startEpoch) throw new Error("\u5EFA\u8BAE\u5DF2\u66F4\u65B0\u6216\u5BA1\u9605\u5DF2\u505C\u6B62");
         reviewFile = $("#review-scope").value === "current" ? current.file : "";
         if ($("#review-scope").value === "current" && !reviewFile) throw new Error("\u6E90\u7801\u7F16\u8F91\u5668\u672A\u5C31\u7EEA");
+        if (retry && reviewFile !== retry.scope) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
         if (persistent) {
-          session = await runtime.message({ type: "session", pack, acquire: true, file: reviewFile });
+          session = await runtime.message({ type: "session", pack, acquire: true, file: reviewFile, retryKey: retry?.reviewKey, signature: retry?.signature });
           if (!session.ok) throw Object.assign(new Error(session.error), { code: session.code });
           reviewLease = session.lease;
           lastRenew = Date.now();
           showShared(session.summary);
           pack = session.reviewPack || session.pack;
-        } else if (reviewFile) {
-          pack = { ...pack, suggestions: pack.suggestions.flatMap((item, index) => item.file === reviewFile ? [{ ...item, sourceIndex: index }] : []) };
-          if (!pack.suggestions.length) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u5BA1\u9605\u5EFA\u8BAE\uFF0C\u8BF7\u5207\u6362\u6587\u4EF6\u6216\u9009\u62E9\u5168\u90E8\u6587\u4EF6");
+        } else if (retry) {
+          pack = Skipped.single(localPack, localDecisions, reviewFile, retry.reviewKey);
+        } else {
+          localDecisions = /* @__PURE__ */ Object.create(null);
+          localPack = pack = { ...pack, suggestions: pack.suggestions.map((item, index) => ({ ...item, reviewKey: String(index + 1) })) };
+          if (reviewFile) {
+            pack = { ...pack, suggestions: pack.suggestions.flatMap((item, index) => item.file === reviewFile ? [{ ...item, sourceIndex: index }] : []) };
+            if (!pack.suggestions.length) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u5BA1\u9605\u5EFA\u8BAE\uFF0C\u8BF7\u5207\u6362\u6587\u4EF6\u6216\u9009\u62E9\u5168\u90E8\u6587\u4EF6");
+          }
         }
         if (epoch !== startEpoch) throw new Error("\u5EFA\u8BAE\u5DF2\u66F4\u65B0\u6216\u5BA1\u9605\u5DF2\u505C\u6B62");
         owner = current.projectId;
@@ -1773,9 +2032,13 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         }
         status(error.message);
         starting = false;
+        skipControls();
         $(".start").disabled = contextLost;
         return;
       }
+      revisitResult = null;
+      singleReview = Boolean(retry);
+      if (retry) reviewMode = "details";
       running = true;
       starting = false;
       cancelled = false;
@@ -1788,9 +2051,11 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       $(".file").disabled = true;
       $("#pack").disabled = true;
       $(".stop").hidden = false;
-      historyMessages = [];
-      $(".history-list").replaceChildren();
-      $(".history-details").open = false;
+      if (!retry) {
+        historyMessages = [];
+        $(".history-list").replaceChildren();
+        $(".history-details").open = false;
+      }
       showScreen("review");
       $(".drawer").hidden = reviewMode === "compact";
       try {
@@ -1812,31 +2077,43 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           if (!fetched.ok) throw new Error(fetched.error);
           return fetched.items;
         } : async (index) => pack.suggestions.slice(index, index + 32) });
-        const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }), observe: (fn) => {
+        const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single: Boolean(retry), revisited: (result) => {
+          revisitResult = result || {};
+        }, presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }), observe: (fn) => {
           reconcileReview = fn;
           if (fn && decisionUpdates.length) {
             const updates = decisionUpdates;
             decisionUpdates = [];
             fn(updates);
           }
-        }, review: (item, prepared, options) => {
+        }, review: async (item, prepared, options) => {
           const approval = batch.decision(options.index, prepared);
-          if (approval) return Promise.resolve(approval);
+          if (approval) return approval;
+          if (skipBuffer.length) await flushSkips();
+          assertCurrent();
+          singleReview = options.single;
           showScreen(screen);
-          return review(item, prepared, options, itemAt, catalogId, searchIndex);
+          const choice = review(item, prepared, options, itemAt, catalogId, searchIndex);
+          if (revisitResult) {
+            skipPanel.returnToList(feedback(revisitResult));
+            revisitResult = null;
+          }
+          return choice;
         }, record, initialCounts: session.initialCounts, decidedIndexes: session.decidedIndexes, decisionIndexes: session.decisionIndexes, decisions: session.decisions, itemAt, retained: (result) => {
           if (bridgeRevision) bridgeResults.push({ revision: bridgeRevision, id: result.item.id, state: result.state, code: "retained_decision" });
         } });
+        if (retry) revisitResult = results[0] || {};
         batchCompleted = batch.active;
         const count = (state) => results.filter((result) => result.state === state).length;
         $(".drawer").hidden = false;
         floating.layout();
-        status("\u5BA1\u9605\u7ED3\u675F\uFF1A\u5199\u5165 " + count("written") + " \u9879\uFF0C\u62D2\u7EDD " + count("rejected") + " \u9879\uFF0C\u8DF3\u8FC7 " + count("skipped") + " \u9879\uFF0C\u4FDD\u7559\u5148\u524D\u51B3\u5B9A " + count("retained") + " \u9879\u3002");
+        status(retry ? feedback(revisitResult) || "\u5DF2\u8FD4\u56DE\u5217\u8868" : "\u5BA1\u9605\u7ED3\u675F\uFF1A\u5199\u5165 " + count("written") + " \u9879\uFF0C\u62D2\u7EDD " + count("rejected") + " \u9879\uFF0C\u8DF3\u8FC7 " + count("skipped") + " \u9879\uFF0C\u4FDD\u7559\u5148\u524D\u51B3\u5B9A " + count("retained") + " \u9879\u3002");
       } catch (error) {
         $(".drawer").hidden = false;
         floating.layout();
         if (error.code === "tracking_out_of_sync") {
           trackingFile = error.file;
+          trackingRetry = retry;
           $(".repair").hidden = false;
           status("\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u5F53\u524D\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u5BA1\u9605\u5DF2\u6682\u505C\u3002\u53EF\u91CD\u65B0\u5EFA\u7ACB\u5B9A\u4F4D\uFF0C\u4FDD\u7559\u63A5\u53D7\uFF0F\u62D2\u7EDD\u51B3\u5B9A\u3002");
         } else if (error.code === "review_file_mismatch") status("\u6587\u4EF6\u5DF2\u5207\u6362\uFF0C\u5168\u90E8\u63A5\u53D7\u5DF2\u505C\u6B62\uFF1B\u5269\u4F59\u5EFA\u8BAE\u4FDD\u7559");
@@ -1844,6 +2121,9 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         else if (error.code === "cancelled") status(stopReason === "update" ? "\u6B63\u5728\u8F7D\u5165\u65B0\u7248\u672C\u5EFA\u8BAE\u2026" : "\u5BA1\u9605\u5DF2\u505C\u6B62\uFF0C\u53EF\u91CD\u65B0\u5F00\u59CB\u6216\u6062\u590D\u4E0A\u6B21\u5BA1\u9605");
         else status(error.code === "write_unconfirmed" ? "\u5199\u5165\u7ED3\u679C\u672A\u786E\u8BA4\uFF0C\u5DF2\u505C\u6B62\u3002\u8BF7\u68C0\u67E5\u5F53\u524D\u6B63\u6587\uFF0C\u4E0D\u8981\u91CD\u590D\u63A5\u53D7\u3002" : "\u5BA1\u9605\u5DF2\u505C\u6B62\uFF1A" + (error.code || error.message));
       } finally {
+        skipPanel.close();
+        revisitCurrent = null;
+        singleReview = false;
         cancelBulkConfirmation?.();
         batch.stop();
         searchIndex?.cancel();
@@ -1851,6 +2131,11 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         pendingAbort = null;
         await call("cancel", {}).catch(() => {
         });
+        try {
+          await flushSkips();
+        } catch (error) {
+          status(error.message);
+        }
         sessionActive = false;
         if (reviewLease) {
           await runtime.message({ type: "reviewRelease", lease: reviewLease }).catch(() => {
@@ -1869,8 +2154,9 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         $(".file").disabled = false;
         $("#pack").disabled = false;
         $(".stop").hidden = true;
-        showScreen(stopReason === "user" || batchCompleted ? "setup" : screen);
+        showScreen(stopReason === "user" || batchCompleted || retry && revisitResult ? "setup" : screen);
         if (contextLost) lockInvalidContext();
+        if (revisitResult && !cancelled && !contextLost) skipPanel.returnToList(feedback(revisitResult));
       }
     }
     function confirmBulk() {
@@ -1951,6 +2237,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           if (!uploaded.ok) throw new Error(uploaded.error);
         }
         if (result.pack && result.revision !== bridgeRevision) {
+          skipPanel.close();
           ++startEpoch;
           stopReason = "update";
           cancelled = true;
@@ -1990,7 +2277,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       floating.layout();
     });
     $(".close").addEventListener("click", () => {
-      if (running && presentCurrent && screen === "review") {
+      if (running && presentCurrent && screen === "review" && !singleReview) {
         presentCurrent("compact", true).catch((error) => status(error.message));
         return;
       }
@@ -2043,7 +2330,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           const saved = await runtime.message({ type: "clearTracking", file, projectId: owner });
           if (!saved.ok) throw new Error(saved.error);
         }
-        await start();
+        await start(trackingRetry);
       } catch (error) {
         status(error.message);
       } finally {
@@ -2064,6 +2351,8 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         status(error.message);
         return;
       }
+      localPack = null;
+      localDecisions = /* @__PURE__ */ Object.create(null);
       sessionActive = false;
       sharedSummary = null;
       shadow.querySelectorAll(".shared-summary").forEach((node) => {
@@ -2072,7 +2361,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       $(".history-list").replaceChildren();
       status("\u5DF2\u6E05\u9664\u5F53\u524D\u9879\u76EE\u7684\u5BA1\u9605\u8FDB\u5EA6\uFF1B\u6B63\u6587\u4E0D\u53D8\uFF0C\u53EF\u91CD\u65B0\u5BFC\u5165\u5BA1\u9605");
     });
-    $(".start").addEventListener("click", start);
+    $(".start").addEventListener("click", () => start());
     $(".stop").addEventListener("click", () => {
       cancelBulkConfirmation?.();
       batch.stop();
