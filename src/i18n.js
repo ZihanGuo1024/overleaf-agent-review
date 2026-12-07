@@ -1,6 +1,8 @@
 'use strict';
 // UI text only. Manuscript source, replacements and Agent reasons are never passed here.
 const english = {
+ '文件尚未就绪，当前建议已保留。请打开对应文件的源码后重试。':'File not ready. This suggestion is still pending. Open the file in Code mode and retry.',
+ '重试定位':'Retry','跳过此项':'Skip this item','已手动跳过':'Skipped manually','正在重新定位…':'Locating suggestion…',
  '文件已切换，全部接受已停止；剩余建议保留':'The file changed. Bulk acceptance stopped; remaining suggestions are kept.',
  '全部接受':'Accept all','全部接受剩余建议？':'Accept all remaining suggestions?','确认全部接受':'Confirm accept all','取消':'Cancel','每项仍会核对最新原文；过时或不唯一的建议会跳过。执行中可以点击停止。':'Each item is checked against the current source; stale or ambiguous suggestions are skipped. You can stop during execution.',
  'Agent 连接':'Agent connection','未连接':'Disconnected','连接':'Connect','建议包':'Suggestion pack','对比视角':'Comparison view','简洁对比':'Compact diff','完整上下文':'Full context','精简 ↙':'Compact ↙','管理':'Setup','接受 ↵':'Accept ↵','逐项确认后写入，可在 Overleaf 撤销。':'Changes are written after your confirmation. Undo in Overleaf.',

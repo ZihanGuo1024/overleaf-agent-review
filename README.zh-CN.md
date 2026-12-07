@@ -8,15 +8,15 @@
 
 让在线 LaTeX 审阅，细到每个字符、每次决定。
 
-[![Release](https://img.shields.io/github/v/release/MatZaharia/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0)
-[![CI](https://github.com/MatZaharia/overleaf-agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/MatZaharia/overleaf-agent-review/actions)
+[![Release](https://img.shields.io/github/v/release/ZihanGuo1024/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1)
+[![CI](https://github.com/ZihanGuo1024/overleaf-agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/ZihanGuo1024/overleaf-agent-review/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-278262?style=flat-square)](LICENSE)
 [![Chrome](https://img.shields.io/badge/Chrome-Manifest_V3-456cb3?style=flat-square)](#安装)
 [![Agent ready](https://img.shields.io/badge/Agent-ready-e9a751?style=flat-square)](AGENTS.md)
 
 **简体中文** · [English](README.md)
 
-[下载扩展](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0) · [连接 Agent](#本地-agent-连接) · [Agent 操作指南](docs/agent-guide.md) · [反馈问题](https://github.com/MatZaharia/overleaf-agent-review/issues)
+[下载扩展](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) · [连接 Agent](#本地-agent-连接) · [Agent 操作指南](docs/agent-guide.md) · [反馈问题](https://github.com/ZihanGuo1024/overleaf-agent-review/issues)
 
 </div>
 
@@ -58,7 +58,7 @@ Agent 发来建议包，Overleaf 高亮变化的字符。**你可以接受、拒
 
 ## 安装
 
-1. 在 [Releases](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0) 下载插件 ZIP 并解压。请选择插件安装包，不是 GitHub 自动生成的 Source code ZIP。
+1. 在 [Releases](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) 下载插件 ZIP 并解压。请选择插件安装包，不是 GitHub 自动生成的 Source code ZIP。
 2. 在 Chrome 打开 `chrome://extensions`，开启“开发者模式”。
 3. 点击“加载未打包的扩展程序”，选择解压后包含 `manifest.json` 的 `overleaf-agent-review` 文件夹。
 4. 打开 Overleaf 项目，刷新页面，切换到 **Code** 源码模式。
@@ -166,13 +166,15 @@ CLI 和建议包格式不绑定模型厂商。目前以 Codex 开发和验证流
 
 详情里的 **搜索建议** 按字面、不区分英文大小写地匹配建议包的原文或修改后文本；**上一个搜索项／下一个搜索项** 按待审队列顺序循环切换。接受、拒绝或跳过后移出结果，撤销后重新进入；搜索词在建议和精简／详情切换后保留。搜索框内 Enter 查找下一项，Shift+Enter 查找上一项，不会接受建议。“当前文件”仅搜索本页审阅文件，“全部文件”搜索整个项目建议包。检索分批读取并缓存最近一次结果，适用于万项规模。长原文和修改后区域随详情面板高度扩大，短文本保留自然高度；卡片大蓝框已移除，聚焦与快捷键保留。见 [v1.8.0 验证记录](docs/validation-v1.8.0.md)。
 
-手动打开其他文件时，当前建议暂挂，不记为跳过，也不自动打开下一条建议所属文件。可以自由编辑，离开期间禁用接受。**定位当前项** 返回同一建议；“全部文件”模式的上一项／下一项可跨文件导航，光标导航查找当前打开的文件；“当前文件”模式的两种导航都限定在开始审阅时选定的文件。手动回来时刷新预览，不移动你的光标或滚动位置。跨文件打开改为就绪检查，去掉固定的 250 毫秒等待，仍核验目标文件与新的编辑器身份。
+手动打开其他文件时，当前建议暂挂，不记为跳过，也不自动打开下一条建议所属文件。可以自由编辑，离开期间禁用接受。**定位当前项** 返回同一建议；“全部文件”模式的上一项／下一项可跨文件导航，光标导航查找当前打开的文件；“当前文件”模式的两种导航都限定在开始审阅时选定的文件。手动回来时刷新预览，不移动你的光标或滚动位置。Overleaf 复用编辑器时，插件会核对文档 ID、完整路径和编辑器状态。
+
+如果文件未能加载，当前建议会留在待处理队列。打开提示中的文件，切换到源码模式，点击 **重试定位** 即可继续。**跳过此项** 只对本轮的这一条生效。加载失败会中断“全部接受”，重试后需手动确认。见[多文件验证记录](docs/validation-v1.10.1.md)。
 
 待确认建议不会锁住源码光标：你可以点其他位置正常编辑，正文变化时只更新高亮，不重新选中或滚回建议。当前原文失效时禁用接受；撤销这次手动编辑后，会重新定位并恢复接受。光标查找缓存当前正文及建议包的位置索引；正文未变时重复导航直接复用，正文或建议包变化时失效重建。恢复进度时按原文位置排序，并在预览和接受前核对对应字符，避免错位替换。见 [v1.5.2 验证记录](docs/validation-v1.5.2.md)。
 
 撤销已接受的修改后，对应建议会回到待审队列，数量及导航同步更新；其他已接受修改的位置记录继续保留。如果审阅已结束，或你在停止审阅期间撤销，点击“恢复上次审阅”即可根据当前打开文件的正文核对进度。拒绝决定仍保留，重做不会触发插件自动写入。见 [v1.5.3 验证记录](docs/validation-v1.5.3.md)。
 
-这些界面改进已包含在 v1.10.0 Release ZIP 中。更新扩展后重新加载，并刷新 Overleaf。
+这些界面改进已包含在 v1.10.1 Release ZIP 中。更新扩展后重新加载，并刷新 Overleaf。
 
 **上一项／下一项**按建议包顺序循环切换未决定项：最后一项的下一项是第一项，第一项的上一项是最后一项。两种界面的按钮和审阅卡片的 ↑／↓ 都采用这个循环；剩两项时，两个方向都到另一项；只剩一项时保持当前项。**光标上一处／光标下一处**在当前文件中，按实时修改字符的位置查找光标前后最近的可定位待处理建议，不按 JSON 顺序或行号寻找。切换只移动预览，不拒绝、不写入；暂不处理的项仍待确认，其他项处理后会回来。已接受／拒绝的项不参与导航。搜索期间正文、文件或光标变化时，请重新点击导航。
 
@@ -223,7 +225,7 @@ JSON 中 LaTeX 反斜杠需转义为 `\\`。定位时 LF 和 CRLF 换行等价�
 - 切换项目、连接异常、停止审阅或无法核验写入时，停止队列；不自动重放结果不确定的写入。
 - **“已写入”只表示编辑器内容读回核验成功。**服务器同步和编译需在 Overleaf 检查；离线时修改可能等待同步。
 - 刷新后可恢复队列；已接受的正文仍由 Overleaf 的正常保存和撤销机制管理。撤销过的接受记录在对应文件核对时重新变为待审，无需清除全部进度；拒绝记录保留。
-- 依赖 Overleaf 当前编辑器和文件树接口，这些不是稳定公开 API；无法确认编辑器或文件身份时会跳过或停止。
+- 依赖 Overleaf 当前编辑器和文件树接口，这些不是稳定公开 API；无法确认编辑器或文件身份时会暂停审阅。
 
 v1.0.1 审阅流程已在登录态 Chrome 的真实 Overleaf 测试项目验证源码高亮、字符替换、拒绝、过时跳过、已应用跳过、刷新后保留，以及源码和 PDF 恢复。v1.1 的相邻字符修改合并与万项队列已在浏览器真实 CodeMirror 演示验证。本地连接已通过服务端、扩展后台集成及 CLI 测试；新版扩展与真实 Overleaf 的配对测试尚待完成。嵌套文件打开和前文变化后重新定位使用真实 CodeMirror 演示验证；多用户协同及所有 Overleaf 布局尚未验证。
 
@@ -253,7 +255,7 @@ npm run package
 
 97 项自动化测试覆盖精确匹配、Unicode 字符修改、CRLF 保留、实时重新定位、过时保护、逐项确认、取消和写入不重放。GitHub Actions 在 push 和 pull request 时运行测试及构建。
 
-遇到问题请提交 [Issue](https://github.com/MatZaharia/overleaf-agent-review/issues)，包含 Chrome/插件版本、复现步骤和最小非敏感样例。欢迎贡献，见 [CONTRIBUTING](CONTRIBUTING.md)。
+遇到问题请提交 [Issue](https://github.com/ZihanGuo1024/overleaf-agent-review/issues)，包含 Chrome/插件版本、复现步骤和最小非敏感样例。欢迎贡献，见 [CONTRIBUTING](CONTRIBUTING.md)。
 
 ## 许可和致谢
 

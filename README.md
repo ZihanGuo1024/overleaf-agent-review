@@ -8,15 +8,15 @@
 
 Review one change at a time, directly inside Overleaf.
 
-[![Release](https://img.shields.io/github/v/release/MatZaharia/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0)
-[![CI](https://github.com/MatZaharia/overleaf-agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/MatZaharia/overleaf-agent-review/actions)
+[![Release](https://img.shields.io/github/v/release/ZihanGuo1024/overleaf-agent-review?include_prereleases&style=flat-square&color=6752c7)](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1)
+[![CI](https://github.com/ZihanGuo1024/overleaf-agent-review/actions/workflows/ci.yml/badge.svg)](https://github.com/ZihanGuo1024/overleaf-agent-review/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-278262?style=flat-square)](LICENSE)
 [![Chrome](https://img.shields.io/badge/Chrome-Manifest_V3-456cb3?style=flat-square)](#install)
 [![Agent ready](https://img.shields.io/badge/Agent-ready-e9a751?style=flat-square)](AGENTS.md)
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Download extension](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0) · [Connect your Agent](#local-agent-connection) · [Agent guide](docs/agent-guide.md) · [Report an issue](https://github.com/MatZaharia/overleaf-agent-review/issues)
+[Download extension](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) · [Connect your Agent](#local-agent-connection) · [Agent guide](docs/agent-guide.md) · [Report an issue](https://github.com/ZihanGuo1024/overleaf-agent-review/issues)
 
 </div>
 
@@ -58,7 +58,7 @@ Your Agent sends a suggestion pack. Overleaf highlights the changed characters. 
 
 ## Install
 
-1. Download the extension ZIP from [Releases](https://github.com/MatZaharia/overleaf-agent-review/releases/tag/v1.10.0) and extract it. Use the extension asset, rather than GitHub's automatically generated source ZIP.
+1. Download the extension ZIP from [Releases](https://github.com/ZihanGuo1024/overleaf-agent-review/releases/tag/v1.10.1) and extract it. Use the extension asset, rather than GitHub's automatically generated source ZIP.
 2. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted `overleaf-agent-review` folder containing `manifest.json`.
 4. Open your Overleaf project and refresh the page. Select **Code** mode.
@@ -176,13 +176,15 @@ With a review card focused (click its text, title or controls), **↑ / ↓** se
 
 **Search suggestions** in Details matches the pack’s original or replacement text, case-insensitively and literally. **Previous match / Next match** follow pending queue order and wrap; accepting, rejecting or skipping removes that item from results, and undo restores it. The query survives item and compact/detail changes. Enter in the search field goes to the next match (Shift+Enter goes back), and never accepts an item. Current-file scope searches only that file; all-files scope searches the project pack. Search uses bounded pages, yields between batches and caches the last query’s result indices. Long before/after text areas now expand with the detail panel height, while short texts keep their natural size. The large blue card outline is removed; keyboard focus and shortcuts remain. See [v1.8.0 validation](docs/validation-v1.8.0.md).
 
-Manually opening another file suspends the current suggestion without marking it skipped or opening another file automatically. You can edit freely; acceptance is disabled while away. **Locate current item** returns to the same suggestion; in **All files** mode, previous/next can navigate across files and cursor navigation searches the file you have open. In **Current file** mode, both stay within the file selected at the start. Manually returning refreshes the preview without moving your cursor or scroll. File opening waits for readiness instead of a fixed 250 ms delay, and still requires the target file and a new editor identity on file switches.
+Manually opening another file suspends the current suggestion without marking it skipped or opening another file automatically. You can edit freely; acceptance is disabled while away. **Locate current item** returns to the same suggestion; in **All files** mode, previous/next can navigate across files and cursor navigation searches the file you have open. In **Current file** mode, both stay within the file selected at the start. Manually returning refreshes the preview without moving your cursor or scroll. The extension checks the document ID, full path and editor state when Overleaf reuses its editor.
+
+If a file fails to load, the suggestion stays pending. Open the indicated file in Code mode and click **Retry**. **Skip this item** skips only that suggestion for this run. A loading failure stops bulk acceptance, so retry returns to manual review. See [multi-file checks](docs/validation-v1.10.1.md).
 
 You can click elsewhere in the editor and type normally while a suggestion stays pending. Source changes refresh highlights without selecting or scrolling back. If the current original becomes stale, acceptance is disabled; undoing that manual edit refreshes the preview and enables acceptance again. Cursor search caches positions for the current source and pack; subsequent cursor moves reuse the index, while source/pack changes invalidate it. Restored edits are ordered by baseline position and mapped characters are verified before preview or acceptance. See [v1.5.2 validation](docs/validation-v1.5.2.md).
 
 Undoing an accepted change returns its suggestion to the pending queue and updates its counter and navigation. Unrelated accepted changes keep their baseline positions. If review has already ended or you undid a change while review was stopped, click **Resume last review** to reconcile the open file with saved progress. Rejections remain decided. Redo never causes an automatic editor write. See [v1.5.3 validation](docs/validation-v1.5.3.md).
 
-These interface improvements are included in the v1.10.0 Release ZIP. Reload the updated extension and refresh Overleaf.
+These interface improvements are included in the v1.10.1 Release ZIP. Reload the updated extension and refresh Overleaf.
 
 **上一项 / 下一项** cycle through undecided suggestions in pack order, wrapping from the last pending item to the first and from the first to the last. Buttons in either view and the review card’s ↑ / ↓ keys use the same loop. With two pending items, either direction reaches the other; with only one, the current item stays selected. **光标上一处 / 光标下一处** find the nearest locatable undecided suggestion before/after the editor cursor in the current file, using live character-change positions rather than JSON order or line numbers. Navigation moves the preview only; it does not reject or write an item. Deferred items remain pending and return after later items are settled. Accepted/rejected items are excluded. If source, file or cursor changes during a search, retry the navigation.
 
@@ -227,7 +229,7 @@ Even when `original` contains a whole sentence for reliable matching, the write 
 - Project changes, connection failures, cancellation, or unverified writes stop the queue. Uncertain writes are never automatically replayed.
 - **已写入** (Written) means the editor readback was verified. Check Overleaf's connection/save state and recompile separately. Offline Overleaf edits may await synchronization.
 - After refresh, use **恢复上次审阅** (Resume) to restore the queue. Overleaf still governs document saving and Undo; an undone accepted edit reopens when the corresponding file is checked. No progress reset is needed.
-- Overleaf's editor/file-tree interfaces are not a stable public API. If the extension cannot confirm the editor or file identity, it skips or stops.
+- Overleaf's editor/file-tree interfaces are not a stable public API. If the extension cannot confirm the editor or file identity, it pauses review.
 
 The v1.0.1 review flow was tested in a signed-in Chrome Overleaf test project: source highlighting, character replacement, rejection, stale skipping, already-applied skipping, refresh persistence, and restoration of the source/PDF. v1.1 own-edit rebasing and a 10,000-item queue were verified in a real CodeMirror browser fixture. The localhost bridge passed server, extension-background integration and CLI tests; pairing the upgraded extension with live Overleaf is still pending. Nested-file switching and relocation after unrelated edits were tested with a real CodeMirror fixture; multi-user collaboration and every Overleaf layout have not been verified.
 
@@ -257,7 +259,7 @@ The demo URL is printed in the terminal; it uses a local CodeMirror editor and d
 
 97 automated tests cover matching, Unicode character edits, CRLF preservation, live relocation, stale guards, explicit acceptance, cancellation, and non-replayed writes. GitHub Actions runs the tests and build on pushes and pull requests.
 
-Report problems through [Issues](https://github.com/MatZaharia/overleaf-agent-review/issues). Include Chrome version, extension version, reproduction steps, and a minimal non-sensitive example. Contributions are welcome; see [CONTRIBUTING](CONTRIBUTING.md).
+Report problems through [Issues](https://github.com/ZihanGuo1024/overleaf-agent-review/issues). Include Chrome version, extension version, reproduction steps, and a minimal non-sensitive example. Contributions are welcome; see [CONTRIBUTING](CONTRIBUTING.md).
 
 ## License and credits
 

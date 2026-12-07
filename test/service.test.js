@@ -176,3 +176,14 @@ test('approval delayed past the cross-tab deadline cannot dispatch characters',a
  assert.equal(h.service.apply({token:p.token,notAfter:NaN}).code,'review_lease_lost');assert.equal(h.writes.length,0);
  assert.equal(h.service.apply({token:p.token,notAfter:Date.now()+5000}).verified,true);
 });
+
+test('a transient preview invalidation between two polls is refreshed without a skip or a source jump',async()=>{
+ const h=fixture(),p=await h.prepare();
+ h.preview.read=()=>({ok:false,code:'review_context_changed'});
+ h.adapter.open=()=>assert.fail('must not reopen the file');
+ const paused=await h.service.status({token:p.token});
+ assert.equal(paused.suspended,true);assert.equal(paused.ok,true);
+ const fresh=await h.service.status({token:p.token});
+ assert.equal(fresh.refreshed,true);assert.notEqual(fresh.token,p.token);
+ assert.equal(h.service.apply({token:p.token}).code,'expired');assert.equal(h.writes.length,0);
+});

@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        manual_skip: "\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
         diff_too_complex: "\u5B57\u7B26\u5DEE\u5F02\u8FC7\u4E8E\u590D\u6742\uFF0C\u8DF3\u8FC7",
@@ -2262,6 +2263,11 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6587\u4EF6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u5F53\u524D\u5EFA\u8BAE\u5DF2\u4FDD\u7559\u3002\u8BF7\u6253\u5F00\u5BF9\u5E94\u6587\u4EF6\u7684\u6E90\u7801\u540E\u91CD\u8BD5\u3002": "File not ready. This suggestion is still pending. Open the file in Code mode and retry.",
+        "\u91CD\u8BD5\u5B9A\u4F4D": "Retry",
+        "\u8DF3\u8FC7\u6B64\u9879": "Skip this item",
+        "\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually",
+        "\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D\u2026": "Locating suggestion\u2026",
         "\u6587\u4EF6\u5DF2\u5207\u6362\uFF0C\u5168\u90E8\u63A5\u53D7\u5DF2\u505C\u6B62\uFF1B\u5269\u4F59\u5EFA\u8BAE\u4FDD\u7559": "The file changed. Bulk acceptance stopped; remaining suggestions are kept.",
         "\u5168\u90E8\u63A5\u53D7": "Accept all",
         "\u5168\u90E8\u63A5\u53D7\u5269\u4F59\u5EFA\u8BAE\uFF1F": "Accept all remaining suggestions?",
@@ -2692,7 +2698,7 @@
           const attempt = generation;
           if (!current(owner)) return failure("project_changed");
           const reveal = params.reveal !== false;
-          const ready = reveal ? await adapter2.open(item.file, owner) : adapter2.path() === item.file;
+          const ready = reveal ? await adapter2.open(item.file, owner, () => attempt === generation) : adapter2.path() === item.file;
           if (attempt !== generation) return failure("cancelled");
           if (!current(owner)) return failure("project_changed");
           if (!ready || adapter2.path() !== item.file) return failure("file_not_ready");
@@ -2748,6 +2754,7 @@
           }
           if (item.stale) return { ...failure(item.stale), journal: drain() };
           const result = item.inline ? preview2.read({ token: item.token }) : { ok: true, token: item.token, decision: null };
+          if (!result.ok && ["review_context_changed", "review_preview_expired"].includes(result.code)) return suspend(item, result.code);
           if (result.presentation) preview2.consumePresentation?.({ token: item.token });
           if (result.navigation === -1 || result.navigation === 1) preview2.consumeNavigation({ token: item.token });
           return result;
@@ -2854,6 +2861,7 @@
           normalizePath = fallbackNormalizeSafeProjectPath,
           readActiveEditorText = () => "",
           getActiveEditorIdentity = () => null,
+          getActiveDocId = () => null,
           activeEditorIdentityChanged = () => false,
           getActiveFilePathFromEditorStore: readActiveFilePathFromEditorStore = () => ""
         } = {}) {
@@ -2926,10 +2934,9 @@
             const match = window2.location.pathname.match(/\/project\/([^/]+)/);
             return match ? decodeURIComponent(match[1]) : null;
           }
-          function readNativeTreePath(node) {
+          function readNativeTreePath(node, type = "doc", root = document2.querySelector?.('[data-testid="file-tree-list-root"]')) {
             const row = node?.closest?.('[role="treeitem"]');
-            const root = document2.querySelector?.('[data-testid="file-tree-list-root"]');
-            if (!row || !root?.contains?.(row) || !row.querySelector?.('[data-file-type="doc"][data-file-id]')) return "";
+            if (!row || !root?.contains?.(row) || !row.querySelector?.(`[data-file-type="${type}"][data-file-id]`)) return "";
             const parts = [row.getAttribute("aria-label")];
             let group = row.closest('[role="tree"]');
             const seen = /* @__PURE__ */ new Set();
@@ -2942,10 +2949,35 @@
               group = group.parentElement?.closest?.('[role="tree"]');
             }
             if (group !== root || parts.some((part) => !part || /[/\\]/.test(part))) return "";
-            return normalizeSafeProjectPath(parts.join("/"));
+            return type === "folder" ? parts.join("/") : normalizeSafeProjectPath(parts.join("/"));
+          }
+          let lastEntity = null;
+          function nativePathById(id, name) {
+            const root = document2.querySelector?.('[data-testid="file-tree-list-root"]');
+            if (!root || !id || !/^[a-z0-9_-]+$/i.test(id)) return null;
+            if (!lastEntity || lastEntity.getAttribute("data-file-id") !== id || !root.contains(lastEntity)) {
+              lastEntity = root.querySelector(`[data-file-type="doc"][data-file-id="${id}"]`);
+            }
+            const entity = lastEntity;
+            if (!entity) return "";
+            const path = readNativeTreePath(entity, "doc", root);
+            if (!path || name && !pathMatchesHint(path, name)) return "";
+            return path;
+          }
+          function nativeNode(path, type) {
+            const root = document2.querySelector?.('[data-testid="file-tree-list-root"]');
+            if (!root) return void 0;
+            const name = path.split("/").pop();
+            const suffix = window2.CSS?.escape ? `[aria-label="${window2.CSS.escape(name)}"]` : "";
+            for (const row of root.querySelectorAll('[role="treeitem"]' + suffix)) {
+              if (row.getAttribute("aria-label") === name && readNativeTreePath(row, type, root) === path) return row;
+            }
+            return root.querySelector("[data-file-type][data-file-id]") ? null : void 0;
           }
           function getActiveFilePath() {
             const editorStorePath = getEditorStoreFilePath({ disambiguateBasename: true });
+            const native = nativePathById(getActiveDocId(), editorStorePath);
+            if (native !== null) return native;
             if (editorStorePath && ProjectFiles.isTextProjectPath(editorStorePath) && !hasMultipleTextPathExtensions(editorStorePath)) {
               return editorStorePath;
             }
@@ -3057,7 +3089,8 @@
             let node = findFileTreeNode(normalizedPath, { invalidateCache: true });
             diagnostics.initialDomNodeFound = Boolean(node);
             if (!node && normalizedPath.includes("/")) {
-              diagnostics.ancestorFolders = await ensureAncestorFoldersVisible(normalizedPath);
+              diagnostics.ancestorFolders = await ensureAncestorFoldersVisible(normalizedPath, cancelled);
+              if (cancelled()) return { ok: false, reason: "Navigation cancelled" };
               node = findFileTreeNode(normalizedPath, { invalidateCache: true });
               diagnostics.postExpandDomNodeFound = Boolean(node);
             }
@@ -3089,7 +3122,7 @@
             const manager = findFileTreeManager();
             if (cancelled()) return { ok: false, reason: "Navigation cancelled" };
             const openMethods = ["openDoc", "openFile", "selectFile", "selectEntity"];
-            const openArgs = buildManagerOpenArgs(normalizedPath);
+            const openArgs = openMethods.some((name) => typeof manager?.[name] === "function") ? buildManagerOpenArgs(normalizedPath) : [];
             for (const methodName of openMethods) {
               const method = manager?.[methodName];
               if (typeof method !== "function") {
@@ -3147,7 +3180,7 @@
             return `open diagnostics initial=${diagnostics.initialActivePath || "unknown"}, initialNode=${diagnostics.initialDomNodeFound ? "yes" : "no"}, folders=${folders}, postExpandNode=${diagnostics.postExpandDomNodeFound ? "yes" : "no"}, domClickActive=${diagnostics.domClickActivePath || "unknown"}, domRetryActive=${diagnostics.domRetryActivePath || "none"}, manager=${managers}`;
           }
           function dispatchFileTreeOpenClick(node) {
-            const path = readProjectPathFromNode(node);
+            const path = readNativeTreePath(node) || readProjectPathFromNode(node);
             if (isActiveFilePathCandidate(path, node)) {
               recordFileTreeSelection(path, "script");
             }
@@ -3172,7 +3205,7 @@
             }
             for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
               try {
-                node.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window2 }));
+                node.dispatchEvent(new window2.MouseEvent(type, { bubbles: true, cancelable: true, view: window2 }));
               } catch (_error) {
               }
             }
@@ -3249,6 +3282,9 @@
             if (pathNodes.some((node) => node?.id === "codex-overleaf-panel") || event?.target?.closest?.("#codex-overleaf-panel")) return "";
             const insideTree = pathNodes.some((node) => /(?:^|\s)(?:file-tree|project-tree|file-tree-list)(?:\s|$)/.test(String(node?.className || ""))) || event?.target?.closest?.(".file-tree, .project-tree, .file-tree-list");
             if (!insideTree) return "";
+            const native = readNativeTreePath(event.target);
+            if (native) return native;
+            if (event.target?.closest?.('[data-testid="file-tree-list-root"] [data-file-type="folder"]')) return "";
             for (const node of pathNodes) {
               if (!node || typeof node.getAttribute !== "function") {
                 continue;
@@ -3281,7 +3317,7 @@
               source,
               time: Date.now(),
               editorIdentityBefore: getActiveEditorIdentity(),
-              editorTextSignatureBefore: contentSignature(readActiveEditorText())
+              editorTextSignatureBefore: getActiveDocId() ? "" : contentSignature(readActiveEditorText())
             };
           }
           function getRecentFileTreeSelectionPath() {
@@ -3330,6 +3366,8 @@
             if (!normalizedPath) {
               return null;
             }
+            const native = nativeNode(normalizedPath, "doc");
+            if (native !== void 0) return native;
             if (normalizedPath.includes("/") && options.invalidateCache === true) {
               invalidateDomProjectPathCache();
             }
@@ -3402,7 +3440,7 @@
             }
             return null;
           }
-          async function ensureAncestorFoldersVisible(filePath) {
+          async function ensureAncestorFoldersVisible(filePath, cancelled) {
             const parts = String(filePath || "").split("/").filter(Boolean);
             const diagnostics = [];
             if (parts.length < 2) {
@@ -3410,6 +3448,7 @@
             }
             let folderPath = "";
             for (const folderName of parts.slice(0, -1)) {
+              if (cancelled()) break;
               folderPath = folderPath ? `${folderPath}/${folderName}` : folderName;
               const folderNode = findFolderTreeNode(folderPath);
               const entry = {
@@ -3419,13 +3458,14 @@
                 visibleAfter: false
               };
               if (!folderNode || isFolderExpanded(folderNode)) {
-                entry.visibleAfter = hasVisibleFolderDescendant(folderPath);
+                entry.visibleAfter = Boolean(folderNode);
                 diagnostics.push(entry);
                 continue;
               }
               dispatchFolderExpandClick(folderNode);
               invalidateDomProjectPathCache();
-              const visible = await waitForFolderVisible(folderPath, 2e3);
+              const visible = await waitForFolderVisible(folderPath, 2e3, cancelled);
+              if (cancelled()) break;
               entry.visibleAfter = visible;
               if (!visible) {
                 const refreshedFolderNode = findFolderTreeNode(folderPath) || folderNode;
@@ -3435,13 +3475,15 @@
                   dispatchActivationSequence(folderNode);
                 }
                 invalidateDomProjectPathCache();
-                entry.visibleAfter = await waitForFolderVisible(folderPath, 2500);
+                entry.visibleAfter = await waitForFolderVisible(folderPath, 2500, cancelled);
               }
               diagnostics.push(entry);
             }
             return diagnostics;
           }
           function findFolderTreeNode(folderPath) {
+            const native = nativeNode(folderPath, "folder");
+            if (native !== void 0) return native;
             const normalizedPath = normalizeSafeProjectPath(folderPath);
             if (!normalizedPath || ProjectFiles.isTextProjectPath(normalizedPath)) {
               return null;
@@ -3501,9 +3543,10 @@
             }
             return node;
           }
-          async function waitForFolderVisible(folderPath, timeoutMs) {
+          async function waitForFolderVisible(folderPath, timeoutMs, cancelled) {
             const deadline = Date.now() + timeoutMs;
             while (Date.now() < deadline) {
+              if (cancelled()) return false;
               const folderNode = findFolderTreeNode(folderPath);
               if (!folderNode || isFolderExpanded(folderNode) || hasVisibleFolderDescendant(folderPath)) {
                 return true;
@@ -4481,18 +4524,26 @@
             return void 0;
           }
         }
-        function view() {
-          const candidates = [
-            read("editor.view"),
+        function connected(v) {
+          return v?.state?.doc && typeof v.dispatch === "function" && typeof v.state.doc.toString === "function" && v.dom?.isConnected && v.dom.querySelector(".cm-content") && !v.dom.closest("[data-suggestion-importer]");
+        }
+        function rawView() {
+          const exposed = read("editor.view");
+          if (connected(exposed)) return exposed;
+          const fallback = [
             read("editor.view.camel"),
             read("editor")?.view,
             window2.overleaf?.unstable?.editorView,
             window2.Overleaf?.editorView,
             window2._ide?.editorView
-          ];
-          for (const node of document2.querySelectorAll(".cm-content")) candidates.push(node.cmView?.view);
-          return candidates.find((v) => v?.state?.doc && typeof v.dispatch === "function" && typeof v.state.doc.toString === "function" && v.dom?.isConnected && v.dom.querySelector(".cm-content") && !v.dom.closest("[data-suggestion-importer]")) || null;
+          ].find(connected);
+          if (fallback) return fallback;
+          for (const node of document2.querySelectorAll(".cm-content")) {
+            if (connected(node.cmView?.view)) return node.cmView.view;
+          }
+          return null;
         }
+        const docId = () => read("editor.open_doc_id") || read("editor.openDocId") || "";
         function storePath() {
           const name = read("editor.open_doc_name") || read("editor.openDocName") || window2._ide?.editor?.open_doc_name;
           try {
@@ -4512,30 +4563,55 @@
               return "";
             }
           },
-          readActiveEditorText: () => view()?.state.doc.toString() ?? "",
-          getActiveEditorIdentity: view,
-          activeEditorIdentityChanged: (before, after) => before !== after,
-          getActiveFilePathFromEditorStore: storePath
+          readActiveEditorText: () => rawView()?.state.doc.toString() ?? "",
+          getActiveEditorIdentity: rawView,
+          activeEditorIdentityChanged: (before) => before !== rawView(),
+          getActiveFilePathFromEditorStore: storePath,
+          getActiveDocId: docId
         });
         const projectId = () => window2.location.pathname.match(/^\/project\/([a-f\d]{24})(?:\/|$)/i)?.[1] || "";
         const path = () => tree.getActiveFilePath();
-        async function open(file, owner) {
-          if (projectId() !== owner) return false;
-          const previous = view(), navigating = path() !== file;
-          if (navigating) {
+        let bound = null;
+        function view() {
+          const active = rawView();
+          if (!active || document2.querySelector(".ide-redesign-editor-panel .loading-panel")) return null;
+          const file = path(), owner = projectId(), id = docId();
+          if (!file || !owner) return null;
+          const { doc, config } = active.state;
+          const previous = bound?.owner === owner ? bound : null;
+          if (previous) {
+            const changedId = id !== previous.id;
+            const changedPath = previous.file && file !== previous.file;
+            if (previous.id && (!id || !changedId && changedPath)) return null;
+            if (active === previous.view && (changedId || changedPath)) {
+              const reset = config?.base && previous.base && config.base !== previous.base && doc !== previous.doc;
+              if (!previous.id || !id || !changedId || !reset) return null;
+            }
+          }
+          bound = { owner, file, id, view: active, doc, base: config?.base };
+          return active;
+        }
+        async function open(file, owner, current = () => true) {
+          const alive = () => projectId() === owner && current();
+          if (!alive()) return false;
+          const active = view();
+          const selected = path();
+          if (selected === file && active) return true;
+          if (selected !== file) {
+            const before = rawView();
+            if (!active && before && bound?.owner !== owner) {
+              bound = { owner, file: selected, id: docId(), view: before, doc: before.state.doc, base: before.state.config?.base };
+            }
             const opened = await tree.openFileByPath(file, {
               activeWaitMs: 1200,
               retryWaitMs: 1200,
               settleDelayMs: 0,
-              shouldContinue: () => projectId() === owner,
-              waitForActive: (target, timeoutMs) => Ready.wait({ window: window2, document: document2, timeoutMs, alive: () => projectId() === owner, check: () => path() === target })
+              shouldContinue: alive,
+              waitForActive: (target, timeoutMs) => Ready.wait({ window: window2, document: document2, timeoutMs, alive, check: () => path() === target })
             });
             if (!opened.ok) return false;
           }
-          return Ready.wait({ window: window2, document: document2, timeoutMs: 4e3, alive: () => projectId() === owner, check: () => {
-            const active = view();
-            return path() === file && Boolean(active) && (!navigating || active !== previous);
-          } });
+          return Ready.wait({ window: window2, document: document2, timeoutMs: 8e3, alive, check: () => path() === file && Boolean(view()) });
         }
         return { projectId, path, view, open };
       }

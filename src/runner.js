@@ -1,6 +1,7 @@
 'use strict';
 const Counts = require('./reviewCounts');
 function halt(code) { return ['project_changed', 'cancelled', 'write_unconfirmed', 'bridge_failed', 'bridge_timeout', 'tracking_out_of_sync', 'review_lease_lost', 'review_file_mismatch'].includes(code); }
+const unavailable = new Set(['file_not_ready','file_changed','editor_changed','review_context_changed','review_preview_expired','expired']);
 async function run(pack, deps) {
   const results = new Map(), settled = new Set();
   const list = () => [...results.entries()].sort((a,b)=>a[0]-b[0]).map(([,result])=>result);
@@ -33,6 +34,19 @@ async function run(pack, deps) {
     }
     notify();
   }
+  // A loading failure says nothing about the original. Only an explicit
+  // skip can take it out of the queue. A retry always starts at prepare.
+  async function recover(item,code) {
+    if(!deps.unavailable)throw Object.assign(new Error(code),{code,file:item.file,results:list()});
+    await deps.call('cancel',{});
+    deps.assertCurrent();
+    const choice=await deps.unavailable(item,{index,position:Counts.position(index,finished),remaining:total-finished.size});
+    deps.assertCurrent();
+    if(choice==='retry')return;
+    if(choice!=='skip')throw Object.assign(new Error('已停止'),{code:'cancelled',results:list()});
+    const result={item,state:'skipped',code:'manual_skip'};
+    save(index,result);await deps.record(result);index++;
+  }
   deps.observe?.(reconcile);
   try{
   while(settled.size<total){
@@ -49,6 +63,7 @@ async function run(pack, deps) {
     catch (error) { if(error.code==='review_lease_lost')throw error;throw Object.assign(new Error('连接中断，没有自动重试'), { code: 'bridge_timeout', results:list() }); }
     deps.assertCurrent();
     if (!prepared.ok) {
+      if(unavailable.has(prepared.code)){await recover(item,prepared.code);continue}
       if(prepared.code==='tracking_out_of_sync')throw Object.assign(new Error('定位记录已失效'),{code:prepared.code,file:item.file,results:list()});
       const result = { item, state: 'skipped', code: prepared.code };
       save(index,result); await deps.record(result);
@@ -57,6 +72,7 @@ async function run(pack, deps) {
     }
     const decision = await deps.review(item, prepared, { index, total, get remaining(){return total-finished.size}, get position(){return Counts.position(index,finished)}, isPending:i=>!finished.has(i), isDecided:item=>['written','rejected'].includes(deps.decisions?.[item.reviewKey]?.state) });
     deps.assertCurrent();
+    if(unavailable.has(decision.skipped)){await recover(item,decision.skipped);continue}
     if(Number.isInteger(decision.navigate)){
       if(decision.navigate<0||decision.navigate>=total||finished.has(decision.navigate))throw new Error('无效的审阅导航目标');
       if(decision.skipped){const result={item,state:'skipped',code:decision.skipped};save(index,result);await deps.record(result)}
@@ -80,6 +96,7 @@ async function run(pack, deps) {
     // wait for another human decision on this item, without prepare/open or
     // recording it as skipped. The previous approval is never replayed.
     if(applied.suspended===true && applied.changedDocument===false){suspended={index,prepared:{...prepared,token:decision.token,inline:false,suspended:true}};continue;}
+    if(applied.changedDocument===false && unavailable.has(applied.code)){await recover(item,applied.code);continue}
     if(applied.code==='review_lease_lost')throw Object.assign(new Error('标签页审阅权限已失效，请重新开始审阅'),{code:applied.code,results:list()});
     if(applied.code==='tracking_out_of_sync')throw Object.assign(new Error('定位记录已失效'),{code:applied.code,file:item.file,results:list()});
     const verified = applied.ok === true && applied.verified === true;

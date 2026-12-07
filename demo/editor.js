@@ -26,14 +26,31 @@ The result is old.
 const persistent=new URL(location.href).searchParams.has('persistent');
 if(persistent){try{Object.assign(docs,JSON.parse(localStorage.getItem('fixture-docs')||'{}'))}catch{}}
 let current='main.tex',view;
+const reuse=new URL(location.href).searchParams.has('reuse');
+let requested=current,loadTimer;
+function selectFile(file){
+ if(!reuse)return open(file);
+ // Simulate a basename/id update before the fetch completes, followed by
+ // a CodeMirror state reset on the existing view.
+ clearTimeout(loadTimer);
+ requested=file;
+ document.querySelector('#filename').textContent=file+' …';
+ document.querySelectorAll('[data-path]').forEach(node=>node.setAttribute('aria-selected',String(node.dataset.path===file)));
+ loadTimer=setTimeout(()=>{
+  docs[current]=view.state.doc.toString();
+  current=file;
+  view.setState(state());
+  document.querySelector('#filename').textContent=current;
+ },120);
+}
 const state = () => EditorState.create({doc:docs[current],extensions:[history(),keymap.of(historyKeymap),lineNumbers(),EditorView.lineWrapping,EditorView.theme({'&':{height:'100%'},'.cm-scroller':{fontFamily:'ui-monospace,monospace',fontSize:'14px',overflow:'auto'},'.cm-content':{padding:'20px 0'}}),EditorView.updateListener.of(update=>{document.querySelector('#source-cursor').textContent=update.state.doc.lineAt(update.state.selection.main.head).number;if(update.docChanged){const ranges=[]; update.changes.iterChanges((from,to,_a,_b,insert)=>ranges.push({from,to,insert:insert.toString()})); document.querySelector('#last-changes').textContent=JSON.stringify(ranges.map(p=>({...p,insert:p.insert.length>500?p.insert.slice(0,100)+'… ('+p.insert.length+' characters)':p.insert}))); docs[current]=update.state.doc.toString();if(persistent){const saved=JSON.parse(localStorage.getItem('fixture-docs')||'{}');saved[current]=docs[current];localStorage.setItem('fixture-docs',JSON.stringify(saved));}document.querySelector('#editor-writes').textContent=Number(document.querySelector('#editor-writes').textContent)+1;}})]});
-function open(file){if(view){docs[current]=view.state.doc.toString();view.destroy();}current=file;view=new EditorView({state:state(),parent:document.querySelector('#editor')});window.overleaf.unstable.editorView=view;document.querySelector('#filename').textContent=current;document.querySelectorAll('[data-path]').forEach(node=>node.setAttribute('aria-selected',String(node.dataset.path===current)));}
-window.overleaf={unstable:{store:{get(path){return {'editor.view':view,'editor.open_doc_name':current,'editor.open_doc_id':current==='main.tex'?'0123456789abcdef01234568':'0123456789abcdef01234569'}[path];}},editorView:null}};
+function open(file){if(view){docs[current]=view.state.doc.toString();view.destroy();}requested=current=file;view=new EditorView({state:state(),parent:document.querySelector('#editor')});window.overleaf.unstable.editorView=view;document.querySelector('#filename').textContent=current;document.querySelectorAll('[data-path]').forEach(node=>node.setAttribute('aria-selected',String(node.dataset.path===current)));}
+window.overleaf={unstable:{store:{get(path){return {'editor.view':view,'editor.open_doc_name':reuse?requested.split('/').pop():current,'editor.open_doc_id':requested==='main.tex'?'0123456789abcdef01234568':'0123456789abcdef01234569'}[path];}},editorView:null}};
 window._ide={project:{_id:'0123456789abcdef01234567'}};
 open(current);
 document.querySelector('#page-modal').addEventListener('click',()=>{document.querySelector('#fixture-modal').hidden=false;document.querySelector('#close-page-modal').focus()});
 document.querySelector('#close-page-modal').addEventListener('click',()=>{document.querySelector('#fixture-modal').hidden=true});
-document.querySelectorAll('[data-path]').forEach(node=>node.addEventListener('click',()=>open(node.dataset.path)));
+document.querySelectorAll('[data-path]').forEach(node=>node.addEventListener('click',()=>selectFile(node.dataset.path)));
 document.querySelector('#load-sample').addEventListener('click',()=>{
  const importer=document.querySelector('[data-suggestion-importer]').shadowRoot;
  importer.querySelector('.drawer').hidden=false;

@@ -131,6 +131,34 @@ function mount() {
   async function changeLanguage(value){language=I18n.normalize(value);$('.language').value=language;refreshUI();reviewLanguageRefresh?.();await call('language',{language}).catch(()=>{});}
   $('.language').addEventListener('change',()=>{languageTouched=true;changeLanguage($('.language').value);if(persistent)runtime.storage('set',{reviewLanguage:language}).catch(error=>status(error.message));});
   if(persistent)runtime.storage('get','reviewLanguage').then(saved=>{if(!languageTouched)changeLanguage(saved.reviewLanguage || 'zh-CN')}).catch(()=>{});
+  function unavailable(item,{position,remaining}){
+    batch.stop();
+    showScreen('review');
+    $('.compact').hidden=true;
+    $('.back').hidden=true;
+    $('.drawer').hidden=false;
+    floating.layout();
+    status('文件尚未就绪，当前建议已保留。请打开对应文件的源码后重试。');
+    const panel=document.createElement('div');
+    panel.className='review-content';
+    panel.innerHTML='<strong></strong><div class="path"></div><div class="toolbar"><button class="primary retry-file">重试定位</button><button class="skip-file-item">跳过此项</button></div>';
+    panel.querySelector('.path').textContent=item.file;
+    $('.pending').replaceChildren(panel);
+    setUI(panel.querySelector('strong'),'建议 '+position+' / '+remaining);
+    setUI(panel.querySelector('.retry-file'),'重试定位');
+    setUI(panel.querySelector('.skip-file-item'),'跳过此项');
+    return new Promise(resolve=>{
+      function finish(choice){
+        pendingAbort=null;
+        panel.remove();
+        if(choice==='retry')status('正在重新定位…');
+        resolve(choice);
+      }
+      pendingAbort=()=>finish('stop');
+      panel.querySelector('.retry-file').onclick=()=>finish('retry');
+      panel.querySelector('.skip-file-item').onclick=()=>finish('skip');
+    });
+  }
   function review(item, prepared, options, itemAt, catalogId, searchIndex) {
     return new Promise((resolve, reject) => {
       let token = prepared.token, settled = false, timer = null, navigating=false,staleCode=null,statusRequest=null,suspended=Boolean(prepared.suspended);
@@ -383,7 +411,7 @@ function mount() {
       let itemBuffer=[],bufferStart=-1;
       const itemAt=persistent?async index=>{if(index<bufferStart||index>=bufferStart+itemBuffer.length){const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);bufferStart=index;itemBuffer=fetched.items}return itemBuffer[index-bufferStart]}:async index=>pack.suggestions[index];
       searchIndex=SuggestionSearch.create({total:pack.count??pack.suggestions.length,readPage:persistent?async index=>{const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);return fetched.items}:async index=>pack.suggestions.slice(index,index+32)});
-      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:(item,prepared,options)=>{const approval=batch.decision(options.index,prepared);if(approval)return Promise.resolve(approval);showScreen(screen);return review(item,prepared,options,itemAt,catalogId,searchIndex)}, record, initialCounts:session.initialCounts, decidedIndexes:session.decidedIndexes, decisionIndexes:session.decisionIndexes, decisions:session.decisions, itemAt, retained:result=>{if(bridgeRevision)bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:'retained_decision'})} });
+      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:(item,prepared,options)=>{const approval=batch.decision(options.index,prepared);if(approval)return Promise.resolve(approval);showScreen(screen);return review(item,prepared,options,itemAt,catalogId,searchIndex)}, record, initialCounts:session.initialCounts, decidedIndexes:session.decidedIndexes, decisionIndexes:session.decisionIndexes, decisions:session.decisions, itemAt, retained:result=>{if(bridgeRevision)bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:'retained_decision'})} });
       batchCompleted=batch.active;const count = state => results.filter(result => result.state === state).length;
       $('.drawer').hidden=false;floating.layout();status('审阅结束：写入 ' + count('written') + ' 项，拒绝 ' + count('rejected') + ' 项，跳过 ' + count('skipped') + ' 项，保留先前决定 ' + count('retained') + ' 项。');
     } catch (error) {

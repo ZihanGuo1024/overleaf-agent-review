@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        manual_skip: "\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
         diff_too_complex: "\u5B57\u7B26\u5DEE\u5F02\u8FC7\u4E8E\u590D\u6742\uFF0C\u8DF3\u8FC7",
@@ -159,6 +160,7 @@
       function halt(code) {
         return ["project_changed", "cancelled", "write_unconfirmed", "bridge_failed", "bridge_timeout", "tracking_out_of_sync", "review_lease_lost", "review_file_mismatch"].includes(code);
       }
+      var unavailable = /* @__PURE__ */ new Set(["file_not_ready", "file_changed", "editor_changed", "review_context_changed", "review_preview_expired", "expired"]);
       async function run(pack, deps) {
         const results = /* @__PURE__ */ new Map(), settled = /* @__PURE__ */ new Set();
         const list = () => [...results.entries()].sort((a, b) => a[0] - b[0]).map(([, result]) => result);
@@ -196,6 +198,19 @@
           }
           notify();
         }
+        async function recover(item, code) {
+          if (!deps.unavailable) throw Object.assign(new Error(code), { code, file: item.file, results: list() });
+          await deps.call("cancel", {});
+          deps.assertCurrent();
+          const choice = await deps.unavailable(item, { index, position: Counts.position(index, finished), remaining: total - finished.size });
+          deps.assertCurrent();
+          if (choice === "retry") return;
+          if (choice !== "skip") throw Object.assign(new Error("\u5DF2\u505C\u6B62"), { code: "cancelled", results: list() });
+          const result = { item, state: "skipped", code: "manual_skip" };
+          save(index, result);
+          await deps.record(result);
+          index++;
+        }
         deps.observe?.(reconcile);
         try {
           while (settled.size < total) {
@@ -229,6 +244,10 @@
             }
             deps.assertCurrent();
             if (!prepared.ok) {
+              if (unavailable.has(prepared.code)) {
+                await recover(item, prepared.code);
+                continue;
+              }
               if (prepared.code === "tracking_out_of_sync") throw Object.assign(new Error("\u5B9A\u4F4D\u8BB0\u5F55\u5DF2\u5931\u6548"), { code: prepared.code, file: item.file, results: list() });
               const result2 = { item, state: "skipped", code: prepared.code };
               save(index, result2);
@@ -243,6 +262,10 @@
               return Counts.position(index, finished);
             }, isPending: (i) => !finished.has(i), isDecided: (item2) => ["written", "rejected"].includes(deps.decisions?.[item2.reviewKey]?.state) });
             deps.assertCurrent();
+            if (unavailable.has(decision.skipped)) {
+              await recover(item, decision.skipped);
+              continue;
+            }
             if (Number.isInteger(decision.navigate)) {
               if (decision.navigate < 0 || decision.navigate >= total || finished.has(decision.navigate)) throw new Error("\u65E0\u6548\u7684\u5BA1\u9605\u5BFC\u822A\u76EE\u6807");
               if (decision.skipped) {
@@ -281,6 +304,10 @@
             }
             if (applied.suspended === true && applied.changedDocument === false) {
               suspended = { index, prepared: { ...prepared, token: decision.token, inline: false, suspended: true } };
+              continue;
+            }
+            if (applied.changedDocument === false && unavailable.has(applied.code)) {
+              await recover(item, applied.code);
               continue;
             }
             if (applied.code === "review_lease_lost") throw Object.assign(new Error("\u6807\u7B7E\u9875\u5BA1\u9605\u6743\u9650\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u5F00\u59CB\u5BA1\u9605"), { code: applied.code, results: list() });
@@ -462,6 +489,11 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6587\u4EF6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u5F53\u524D\u5EFA\u8BAE\u5DF2\u4FDD\u7559\u3002\u8BF7\u6253\u5F00\u5BF9\u5E94\u6587\u4EF6\u7684\u6E90\u7801\u540E\u91CD\u8BD5\u3002": "File not ready. This suggestion is still pending. Open the file in Code mode and retry.",
+        "\u91CD\u8BD5\u5B9A\u4F4D": "Retry",
+        "\u8DF3\u8FC7\u6B64\u9879": "Skip this item",
+        "\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually",
+        "\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D\u2026": "Locating suggestion\u2026",
         "\u6587\u4EF6\u5DF2\u5207\u6362\uFF0C\u5168\u90E8\u63A5\u53D7\u5DF2\u505C\u6B62\uFF1B\u5269\u4F59\u5EFA\u8BAE\u4FDD\u7559": "The file changed. Bulk acceptance stopped; remaining suggestions are kept.",
         "\u5168\u90E8\u63A5\u53D7": "Accept all",
         "\u5168\u90E8\u63A5\u53D7\u5269\u4F59\u5EFA\u8BAE\uFF1F": "Accept all remaining suggestions?",
@@ -1216,6 +1248,34 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       if (!languageTouched) changeLanguage(saved.reviewLanguage || "zh-CN");
     }).catch(() => {
     });
+    function unavailable(item, { position, remaining }) {
+      batch.stop();
+      showScreen("review");
+      $(".compact").hidden = true;
+      $(".back").hidden = true;
+      $(".drawer").hidden = false;
+      floating.layout();
+      status("\u6587\u4EF6\u5C1A\u672A\u5C31\u7EEA\uFF0C\u5F53\u524D\u5EFA\u8BAE\u5DF2\u4FDD\u7559\u3002\u8BF7\u6253\u5F00\u5BF9\u5E94\u6587\u4EF6\u7684\u6E90\u7801\u540E\u91CD\u8BD5\u3002");
+      const panel = document.createElement("div");
+      panel.className = "review-content";
+      panel.innerHTML = '<strong></strong><div class="path"></div><div class="toolbar"><button class="primary retry-file">\u91CD\u8BD5\u5B9A\u4F4D</button><button class="skip-file-item">\u8DF3\u8FC7\u6B64\u9879</button></div>';
+      panel.querySelector(".path").textContent = item.file;
+      $(".pending").replaceChildren(panel);
+      setUI(panel.querySelector("strong"), "\u5EFA\u8BAE " + position + " / " + remaining);
+      setUI(panel.querySelector(".retry-file"), "\u91CD\u8BD5\u5B9A\u4F4D");
+      setUI(panel.querySelector(".skip-file-item"), "\u8DF3\u8FC7\u6B64\u9879");
+      return new Promise((resolve) => {
+        function finish(choice) {
+          pendingAbort = null;
+          panel.remove();
+          if (choice === "retry") status("\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D\u2026");
+          resolve(choice);
+        }
+        pendingAbort = () => finish("stop");
+        panel.querySelector(".retry-file").onclick = () => finish("retry");
+        panel.querySelector(".skip-file-item").onclick = () => finish("skip");
+      });
+    }
     function review(item, prepared, options, itemAt, catalogId, searchIndex) {
       return new Promise((resolve, reject) => {
         let token = prepared.token, settled = false, timer = null, navigating = false, staleCode = null, statusRequest = null, suspended = Boolean(prepared.suspended);
@@ -1752,7 +1812,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           if (!fetched.ok) throw new Error(fetched.error);
           return fetched.items;
         } : async (index) => pack.suggestions.slice(index, index + 32) });
-        const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }), observe: (fn) => {
+        const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }), observe: (fn) => {
           reconcileReview = fn;
           if (fn && decisionUpdates.length) {
             const updates = decisionUpdates;

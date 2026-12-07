@@ -16,6 +16,7 @@
     normalizePath = fallbackNormalizeSafeProjectPath,
     readActiveEditorText = () => '',
     getActiveEditorIdentity = () => null,
+    getActiveDocId = () => null,
     activeEditorIdentityChanged = () => false,
     getActiveFilePathFromEditorStore: readActiveFilePathFromEditorStore = () => ''
   } = {}) {
@@ -98,10 +99,9 @@
     return match ? decodeURIComponent(match[1]) : null;
   }
 
-  function readNativeTreePath(node) {
+  function readNativeTreePath(node, type = 'doc', root = document.querySelector?.('[data-testid="file-tree-list-root"]')) {
     const row = node?.closest?.('[role="treeitem"]');
-    const root = document.querySelector?.('[data-testid="file-tree-list-root"]');
-    if (!row || !root?.contains?.(row) || !row.querySelector?.('[data-file-type="doc"][data-file-id]')) return '';
+    if (!row || !root?.contains?.(row) || !row.querySelector?.(`[data-file-type="${type}"][data-file-id]`)) return '';
     const parts = [row.getAttribute('aria-label')];
     let group = row.closest('[role="tree"]');
     const seen = new Set();
@@ -114,11 +114,44 @@
       group = group.parentElement?.closest?.('[role="tree"]');
     }
     if (group !== root || parts.some(part => !part || /[/\\]/.test(part))) return '';
-    return normalizeSafeProjectPath(parts.join('/'));
+    return type === 'folder' ? parts.join('/') : normalizeSafeProjectPath(parts.join('/'));
+  }
+
+  // Native Overleaf rows carry a document id, but the exposed editor name
+  // can be only a basename. Match the id first, including for namesakes.
+  let lastEntity = null;
+  function nativePathById(id, name) {
+    const root = document.querySelector?.('[data-testid="file-tree-list-root"]');
+    if (!root || !id || !/^[a-z0-9_-]+$/i.test(id)) return null;
+    // Cache only the live element. Recompute its full path so renames and
+    // moves cannot leave a stale path in the polling or write checks.
+    if (!lastEntity || lastEntity.getAttribute('data-file-id') !== id || !root.contains(lastEntity)) {
+      lastEntity = root.querySelector(`[data-file-type="doc"][data-file-id="${id}"]`);
+    }
+    const entity = lastEntity;
+    if (!entity) return '';
+    const path = readNativeTreePath(entity, 'doc', root);
+    if (!path || (name && !pathMatchesHint(path, name))) return '';
+    return path;
+  }
+
+  function nativeNode(path, type) {
+    const root = document.querySelector?.('[data-testid="file-tree-list-root"]');
+    if (!root) return undefined;
+    const name = path.split('/').pop();
+    const suffix = window.CSS?.escape ? `[aria-label="${window.CSS.escape(name)}"]` : '';
+    for (const row of root.querySelectorAll('[role="treeitem"]' + suffix)) {
+      if (row.getAttribute('aria-label') === name && readNativeTreePath(row, type, root) === path) return row;
+    }
+    // A collapsed folder has no document rows. Let the caller expand it
+    // before falling back to the generic DOM and internal project walkers.
+    return root.querySelector('[data-file-type][data-file-id]') ? null : undefined;
   }
 
   function getActiveFilePath() {
     const editorStorePath = getEditorStoreFilePath({ disambiguateBasename: true });
+    const native = nativePathById(getActiveDocId(), editorStorePath);
+    if (native !== null) return native;
     if (editorStorePath && ProjectFiles.isTextProjectPath(editorStorePath) && !hasMultipleTextPathExtensions(editorStorePath)) {
       return editorStorePath;
     }
@@ -243,7 +276,8 @@
     let node = findFileTreeNode(normalizedPath, { invalidateCache: true });
     diagnostics.initialDomNodeFound = Boolean(node);
     if (!node && normalizedPath.includes('/')) {
-      diagnostics.ancestorFolders = await ensureAncestorFoldersVisible(normalizedPath);
+      diagnostics.ancestorFolders = await ensureAncestorFoldersVisible(normalizedPath, cancelled);
+      if (cancelled()) return {ok:false, reason:'Navigation cancelled'};
       node = findFileTreeNode(normalizedPath, { invalidateCache: true });
       diagnostics.postExpandDomNodeFound = Boolean(node);
     }
@@ -279,7 +313,8 @@
     const manager = findFileTreeManager();
     if(cancelled())return {ok:false,reason:'Navigation cancelled'};
     const openMethods = ['openDoc', 'openFile', 'selectFile', 'selectEntity'];
-    const openArgs = buildManagerOpenArgs(normalizedPath);
+    const openArgs = openMethods.some(name => typeof manager?.[name] === 'function')
+      ? buildManagerOpenArgs(normalizedPath) : [];
 
     for (const methodName of openMethods) {
       const method = manager?.[methodName];
@@ -348,7 +383,7 @@
   }
 
   function dispatchFileTreeOpenClick(node) {
-    const path = readProjectPathFromNode(node);
+    const path = readNativeTreePath(node) || readProjectPathFromNode(node);
     if (isActiveFilePathCandidate(path, node)) {
       recordFileTreeSelection(path, 'script');
     }
@@ -376,7 +411,7 @@
     }
     for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
       try {
-        node.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+        node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
       } catch (_error) {
         // Keep trying the rest of the activation sequence.
       }
@@ -464,6 +499,9 @@
     const insideTree = pathNodes.some(node => /(?:^|\s)(?:file-tree|project-tree|file-tree-list)(?:\s|$)/.test(String(node?.className || '')))
       || event?.target?.closest?.('.file-tree, .project-tree, .file-tree-list');
     if (!insideTree) return '';
+    const native = readNativeTreePath(event.target);
+    if (native) return native;
+    if (event.target?.closest?.('[data-testid="file-tree-list-root"] [data-file-type="folder"]')) return '';
     for (const node of pathNodes) {
       if (!node || typeof node.getAttribute !== 'function') {
         continue;
@@ -498,7 +536,7 @@
       source,
       time: Date.now(),
       editorIdentityBefore: getActiveEditorIdentity(),
-      editorTextSignatureBefore: contentSignature(readActiveEditorText())
+      editorTextSignatureBefore: getActiveDocId() ? '' : contentSignature(readActiveEditorText())
     };
   }
 
@@ -555,6 +593,8 @@
     if (!normalizedPath) {
       return null;
     }
+    const native = nativeNode(normalizedPath, 'doc');
+    if (native !== undefined) return native;
     if (normalizedPath.includes('/') && options.invalidateCache === true) {
       invalidateDomProjectPathCache();
     }
@@ -629,7 +669,7 @@
     return null;
   }
 
-  async function ensureAncestorFoldersVisible(filePath) {
+  async function ensureAncestorFoldersVisible(filePath, cancelled) {
     const parts = String(filePath || '').split('/').filter(Boolean);
     const diagnostics = [];
     if (parts.length < 2) {
@@ -638,6 +678,7 @@
 
     let folderPath = '';
     for (const folderName of parts.slice(0, -1)) {
+      if (cancelled()) break;
       folderPath = folderPath ? `${folderPath}/${folderName}` : folderName;
       const folderNode = findFolderTreeNode(folderPath);
       const entry = {
@@ -647,13 +688,14 @@
         visibleAfter: false
       };
       if (!folderNode || isFolderExpanded(folderNode)) {
-        entry.visibleAfter = hasVisibleFolderDescendant(folderPath);
+        entry.visibleAfter = Boolean(folderNode);
         diagnostics.push(entry);
         continue;
       }
       dispatchFolderExpandClick(folderNode);
       invalidateDomProjectPathCache();
-      const visible = await waitForFolderVisible(folderPath, 2000);
+      const visible = await waitForFolderVisible(folderPath, 2000, cancelled);
+      if (cancelled()) break;
       entry.visibleAfter = visible;
       if (!visible) {
         const refreshedFolderNode = findFolderTreeNode(folderPath) || folderNode;
@@ -663,7 +705,7 @@
           dispatchActivationSequence(folderNode);
         }
         invalidateDomProjectPathCache();
-        entry.visibleAfter = await waitForFolderVisible(folderPath, 2500);
+        entry.visibleAfter = await waitForFolderVisible(folderPath, 2500, cancelled);
       }
       diagnostics.push(entry);
     }
@@ -671,6 +713,8 @@
   }
 
   function findFolderTreeNode(folderPath) {
+    const native = nativeNode(folderPath, 'folder');
+    if (native !== undefined) return native;
     const normalizedPath = normalizeSafeProjectPath(folderPath);
     if (!normalizedPath || ProjectFiles.isTextProjectPath(normalizedPath)) {
       return null;
@@ -734,9 +778,10 @@
     return node;
   }
 
-  async function waitForFolderVisible(folderPath, timeoutMs) {
+  async function waitForFolderVisible(folderPath, timeoutMs, cancelled) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (cancelled()) return false;
       const folderNode = findFolderTreeNode(folderPath);
       if (!folderNode || isFolderExpanded(folderNode) || hasVisibleFolderDescendant(folderPath)) {
         return true;

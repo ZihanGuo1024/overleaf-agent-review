@@ -92,7 +92,7 @@ function create({ adapter, preview, crypto }) {
     cancel(); const attempt = generation;
     if (!current(owner)) return failure('project_changed');
     const reveal=params.reveal!==false;
-    const ready = reveal ? await adapter.open(item.file, owner) : adapter.path()===item.file;
+    const ready = reveal ? await adapter.open(item.file, owner, () => attempt === generation) : adapter.path()===item.file;
     if (attempt !== generation) return failure('cancelled');
     if (!current(owner)) return failure('project_changed');
     if (!ready || adapter.path() !== item.file) return failure('file_not_ready');
@@ -128,6 +128,9 @@ function create({ adapter, preview, crypto }) {
     }
     if(item.stale)return {...failure(item.stale),journal:drain()};
     const result=item.inline ? preview.read({ token: item.token }) : { ok: true, token: item.token, decision: null };
+    // The inline renderer also validates between polls. A brief file
+    // round trip can invalidate its overlay while leaving the doc unchanged.
+    if (!result.ok && ['review_context_changed','review_preview_expired'].includes(result.code)) return suspend(item,result.code);
     if(result.presentation)preview.consumePresentation?.({token:item.token});
     if(result.navigation===-1 || result.navigation===1)preview.consumeNavigation({token:item.token});
     return result;

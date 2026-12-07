@@ -124,3 +124,44 @@ test('lost cross-tab permission or an expired approval stops with the item pendi
   assert.equal(records.length,0);assert.equal(counts.at(-1).pending,1);
  }
 });
+
+test('unready files stay pending across prepare, review and no-write apply failures; retry never replays approval',async()=>{
+ for(const phase of ['prepare','review','apply']){
+  const records=[],events=[],progress=[];
+  let retry=false;
+  const results=await Runner.run({suggestions:suggestions.slice(0,2)},{
+   assertCurrent(){},progress:value=>progress.push(value),
+   async call(method,p){
+    events.push(method);
+    if(method===phase&&!retry)return {ok:false,changedDocument:false,code:'file_not_ready'};
+    return {ok:true,token:p?.item?.id,verified:true};
+   },
+   async review(item,p){
+    events.push('review'+item.id);
+    if(phase==='review'&&!retry)return {skipped:'review_context_changed'};
+    return {accepted:!retry,token:p.token};
+   },
+   async unavailable(item,info){
+    assert.equal(item.id,'1');assert.deepEqual(info,{index:0,position:1,remaining:2});
+    assert.equal(records.length,0);assert.equal(progress.at(-1).skipped,0);
+    retry=true;return 'retry';
+   },record:r=>records.push(r)
+  });
+  assert.equal(events.filter(e=>e==='prepare').length,3);
+  assert.equal(events.filter(e=>e==='apply').length,phase==='apply'?1:0);
+  assert.deepEqual(results.map(r=>r.state),['rejected','rejected']);
+ }
+});
+test('an explicit skip settles one unavailable item only and Stop settles none',async()=>{
+ for(const choice of ['skip','stop',null]){
+  const records=[];
+  const run=Runner.run(pack,{assertCurrent(){},async call(method,p){
+   if(method==='prepare'&&p.item.id==='1')return {ok:false,code:'file_not_ready'};
+   return {ok:true};
+  },unavailable:choice?async()=>choice:undefined,review:async()=>({accepted:false}),record:r=>records.push(r)});
+  if(choice==='skip'){
+   assert.deepEqual((await run).map(r=>r.state),['skipped','rejected','rejected']);
+   assert.equal(records[0].code,'manual_skip');
+  }else{await assert.rejects(run,{code:choice?'cancelled':'file_not_ready'});assert.equal(records.length,0)}
+ }
+});
