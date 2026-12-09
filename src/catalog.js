@@ -23,8 +23,11 @@ function create(crypto){const packs=new Map(),uploads=new Map();
   if(message.last){uploads.delete(project);return parse(project,upload.chunks.join(''))}return null;
  }
  function items(project,ref,index){const pack=get(project,ref),values=[];let bytes=0;
-  if(!Number.isInteger(index)||index<0||index>=pack.suggestions.length)throw new Error('建议索引无效');
-  for(const item of pack.suggestions.slice(index,index+32)){const size=JSON.stringify(item).length;if(values.length&&bytes+size>131072)break;values.push(item);bytes+=size}return values;
+  const valid=i=>Number.isInteger(i)&&i>=0&&i<pack.suggestions.length;
+  const sparse=Array.isArray(index);
+  if(sparse?(!index.length||index.length>32||!index.every(valid)):!valid(index))throw new Error('建议索引无效');
+  const page=sparse?index.map(i=>pack.suggestions[i]):pack.suggestions.slice(index,index+32);
+  for(const item of page){const size=JSON.stringify(item).length;if(values.length&&bytes+size>131072)break;values.push(item);bytes+=size}return values;
  }
  return{put,get,parse,chunk,items,pin,release};
 }

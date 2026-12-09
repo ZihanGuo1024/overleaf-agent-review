@@ -4,6 +4,9 @@ const english = {
  '文件未就绪，已手动跳过':'Skipped manually while the file was unavailable',
  'Enter 接受（审阅卡片内）':'Enter to accept in the review card','已返回列表':'Returned to the list',
  '原文已变化，请返回列表重新定位':'The source changed. Return to the list to locate it again.',
+ '定位记录与正文不一致，请单独重新定位并重建记录':'Source tracking is out of sync. Locate this item individually to rebuild tracking.',
+ '全部重新定位':'Locate all again',
+ '全部重新定位会检查当前范围的所有跳过项，匹配成功的回到待审列表，不会自动接受。':'Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.',
  '已跳过':'Skipped','查看已跳过建议':'View skipped suggestions','已跳过建议':'Skipped suggestions','关闭列表':'Close list',
  '上一页':'Previous page','下一页':'Next page','重新定位':'Locate again','返回列表':'Back to list','正在加载…':'Loading…',
  '当前范围没有已跳过的建议':'No skipped suggestions in this scope.',
@@ -61,6 +64,8 @@ const english = {
  '文件路径必须是项目内的相对路径':'File paths must be relative to the project','只支持项目内的文本文件':'Only project text files are supported','每项必须包含非空 original 和字符串 replacement':'Each item needs a nonempty original and a string replacement','单项修改过长':'Suggestion text is too long','上下文必须是文本且不超过 10000 字符':'Context must be text with at most 10,000 characters','scope 必须包含 start，可选 end，均为原文标记':'scope requires start and an optional end, both exact source markers','需要 codex-overleaf-suggestions v1 建议包，含 1–10000 项':'Use a codex-overleaf-suggestions v1 pack with 1–10,000 items','projectId 必须是 Overleaf 项目 ID':'projectId must be an Overleaf project ID','每项 id 必须唯一':'Each item id must be unique'
 };
 const templates=[
+ [/^正在重新定位 (\d+) \/ (\d+) 项$/,(_,done,total)=>`Locating skipped suggestions: ${done} / ${total}`],
+ [/^已放回待审列表 (\d+) 项，仍跳过 (\d+) 项。未写入正文。$/,(_,found,left)=>`Returned to review: ${found}. Still skipped: ${left}. No source changes.`],
  [/^将接受 (\d+) 项剩余建议。$/,(_,count)=>`Accept ${count} remaining ${count==='1'?'suggestion':'suggestions'}.`],
  [/^正在全部接受：已处理 (\d+) \/ (\d+) 项$/,(_,done,total)=>`Accepting all: ${done} / ${total} processed`],
  [/^搜索结果 (\d+) \/ (\d+)$/,(_,position,total)=>`Search matches ${position} / ${total}`],

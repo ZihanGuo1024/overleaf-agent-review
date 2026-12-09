@@ -7,7 +7,7 @@ const Navigation = require('./navigation');
 
 const { characterEdits } = require('./characterEdits');
 function create({ adapter, preview, crypto }) {
-  let pending = null, generation = 0, scan = null, language='zh-CN',presentation={mode:'compact'},reviewFile='';
+  let probe = null, pending = null, generation = 0, scan = null, language='zh-CN',presentation={mode:'compact'},reviewFile='';
   const receipts = new Map(), ledgers = new Map();
   let journals=[];const textCache=new WeakMap(), navigationCache=new WeakMap();
   function textOf(view){const doc=view.state.doc;if(typeof doc.length!=='number')return doc.toString();if(!textCache.has(doc))textCache.set(doc,doc.toString());return textCache.get(doc)}
@@ -42,7 +42,7 @@ function create({ adapter, preview, crypto }) {
   function cancel() {
     generation++;
     if (pending) preview.clear({ token: pending.token });
-    pending = null; scan = null;
+    pending = null; scan = null; probe = null;
     return { ok: true };
   }
   function navigation(params){
@@ -84,6 +84,39 @@ function create({ adapter, preview, crypto }) {
     }
     if(params.complete===true && !params.items.length && scan.index.catalogId)scan.index.complete=true;
     return {ok:true,scanId:scan.id,processed,matches};
+  }
+  // Read-only pass. Do not issue preview tokens, scroll to each match, or
+  // reconcile real undo journals while checking a batch of skipped items.
+  async function checkSkipped({projectId, file, items}) {
+    const attempt = generation;
+    if (!current(projectId)) return failure('project_changed');
+    if (reviewFile && reviewFile !== file) return failure('review_file_mismatch');
+    if (!Array.isArray(items) || !items.length || items.length > 64 ||
+        items.some(item => Core.normalizePath(item.file) !== file)) return failure('invalid_batch');
+    const ready = adapter.path() === file && adapter.view() ||
+      await adapter.open(file, projectId, () => attempt === generation);
+    if (attempt !== generation) return failure('cancelled');
+    if (!current(projectId)) return failure('project_changed');
+    const view = ready && adapter.path() === file && adapter.view();
+    if (!view) return failure('file_not_ready');
+    const text = textOf(view);
+    if (!probe || probe.file !== file || probe.text !== text || probe.doc !== view.state.doc) {
+      const saved = ledgers.get(key(projectId,file));
+      const ledger = saved && {base:saved.base,current:saved.current,edits:[...saved.edits],history:[...(saved.history||[])],version:0};
+      if (ledger && !Rebase.sync(ledger,text).ok) return failure('tracking_out_of_sync');
+      probe = {file,text,doc:view.state.doc,ledger};
+    }
+    const codes = [], started = performance.now();
+    for (const raw of items) {
+      const match = Rebase.resolve(text,Core.normalizeItem(raw),probe.ledger);
+      if (!match.ok) codes.push(match.code);
+      else {
+        const edits = match.characterChanges || characterEdits(match.patch,text);
+        codes.push(!edits ? 'diff_too_complex' : edits.length ? '' : 'no_change');
+      }
+      if (performance.now() - started >= 8) break;
+    }
+    return {ok:true,codes};
   }
   async function prepare(params) {
     const item = Core.normalizeItem(params.item), owner = params.projectId;
@@ -191,6 +224,6 @@ function create({ adapter, preview, crypto }) {
     return preview.present?.({token:pending.token,mode:presentation.mode,focus:params.focus===true})||{ok:true};
   }
   function setLanguage(params){language=I18n.normalize(params.language);if(pending?.inline)preview.labels({labels:previewLabels(pending.item,pending.line)});return {ok:true}}
-  return { prepare, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
+  return { prepare, checkSkipped, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
 }
 module.exports = { create };

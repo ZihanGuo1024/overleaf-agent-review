@@ -47,8 +47,39 @@ async function run(pack, deps) {
     const result={item,state:'skipped',code:'manual_skip'};
     save(index,result);await deps.record(result);index++;
   }
+  async function relocate(request) {
+    await deps.call('cancel',{});
+    deps.assertCurrent();
+    const rows = await deps.relocate(request);
+    deps.assertCurrent();
+    let first = total;
+    for (const row of rows) {
+      const {index:at,reviewKey,code} = row;
+      const previous = results.get(at);
+      if ((finished.has(at) && previous?.state !== 'skipped') ||
+          (previous && previous.item.reviewKey !== reviewKey)) throw new Error('Invalid relocation target');
+      indexes.set(reviewKey,at);
+      if (code) {
+        if (!previous) counts.skipped++;
+        results.set(at,{item:previous?.item || {id:row.id,file:row.file,reviewKey},state:'skipped',code});
+        states.set(at,'skipped');finished.add(at);settled.add(at);
+        if(deps.decisions)deps.decisions[reviewKey]={state:'skipped',code};
+      } else {
+        if (previous) counts.skipped--;
+        finished.delete(at);settled.delete(at);results.delete(at);states.delete(at);
+        if(deps.decisions)delete deps.decisions[reviewKey];
+        first = Math.min(first,at);
+      }
+    }
+    notify();
+    return first;
+  }
   deps.observe?.(reconcile);
   try{
+  if(deps.relocateFirst){
+    index=await relocate(deps.relocateFirst);
+    if(index===total)return list();
+  }
   while(settled.size<total){
     if(revisit && settled.has(revisit.target)){
       deps.revisited?.(results.get(revisit.target));
@@ -85,6 +116,12 @@ async function run(pack, deps) {
       // skip only if it had already left this run's pending queue.
       if(revisit.previous)save(index,revisit.previous);
       index=revisit.from;revisit=null;deps.revisited?.(null);
+      continue;
+    }
+    if(decision.revisit?.all){
+      if(revisit||deps.single)throw new Error('Invalid relocation request');
+      await relocate(decision.revisit);
+      // Keep the active suggestion and rebuild its preview with fresh source.
       continue;
     }
     if(decision.revisit){

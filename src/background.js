@@ -17,7 +17,7 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   if(message.type==='parse')return {ok:true,pack:catalog.parse(projectId,message.input)};
   if(message.type==='parseChunk')return {ok:true,pack:catalog.chunk(projectId,message)};
   if(message.type==='items')return {ok:true,items:catalog.items(projectId,message.ref,message.index)};
-  if(['session','progress','skippedPage','saveSkips','reviewRenew','reviewRelease','clearTracking','clearProgress'].includes(message.type)){
+  if(['session','progress','skippedPage','saveSkips','relocationPlan','finishRelocation','reviewRenew','reviewRelease','clearTracking','clearProgress'].includes(message.type)){
    if(message.type==='clearTracking'&&message.projectId!==projectId)throw new Error('Project mismatch');
    return review.handle(projectId,{tabId:sender.tab?.id,clientId:message.clientId},message);
   }

@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
@@ -211,8 +212,43 @@
           await deps.record(result);
           index++;
         }
+        async function relocate(request) {
+          await deps.call("cancel", {});
+          deps.assertCurrent();
+          const rows = await deps.relocate(request);
+          deps.assertCurrent();
+          let first = total;
+          for (const row of rows) {
+            const { index: at, reviewKey, code } = row;
+            const previous = results.get(at);
+            if (finished.has(at) && previous?.state !== "skipped" || previous && previous.item.reviewKey !== reviewKey) throw new Error("Invalid relocation target");
+            indexes.set(reviewKey, at);
+            if (code) {
+              if (!previous) counts.skipped++;
+              results.set(at, { item: previous?.item || { id: row.id, file: row.file, reviewKey }, state: "skipped", code });
+              states.set(at, "skipped");
+              finished.add(at);
+              settled.add(at);
+              if (deps.decisions) deps.decisions[reviewKey] = { state: "skipped", code };
+            } else {
+              if (previous) counts.skipped--;
+              finished.delete(at);
+              settled.delete(at);
+              results.delete(at);
+              states.delete(at);
+              if (deps.decisions) delete deps.decisions[reviewKey];
+              first = Math.min(first, at);
+            }
+          }
+          notify();
+          return first;
+        }
         deps.observe?.(reconcile);
         try {
+          if (deps.relocateFirst) {
+            index = await relocate(deps.relocateFirst);
+            if (index === total) return list();
+          }
           while (settled.size < total) {
             if (revisit && settled.has(revisit.target)) {
               deps.revisited?.(results.get(revisit.target));
@@ -276,6 +312,11 @@
               index = revisit.from;
               revisit = null;
               deps.revisited?.(null);
+              continue;
+            }
+            if (decision.revisit?.all) {
+              if (revisit || deps.single) throw new Error("Invalid relocation request");
+              await relocate(decision.revisit);
               continue;
             }
             if (decision.revisit) {
@@ -530,6 +571,9 @@
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
         "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55": "Source tracking is out of sync. Locate this item individually to rebuild tracking.",
+        "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D": "Locate all again",
+        "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D\u4F1A\u68C0\u67E5\u5F53\u524D\u8303\u56F4\u7684\u6240\u6709\u8DF3\u8FC7\u9879\uFF0C\u5339\u914D\u6210\u529F\u7684\u56DE\u5230\u5F85\u5BA1\u5217\u8868\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63A5\u53D7\u3002": "Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.",
         "\u5DF2\u8DF3\u8FC7": "Skipped",
         "\u67E5\u770B\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "View skipped suggestions",
         "\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "Skipped suggestions",
@@ -706,6 +750,8 @@
         "\u6BCF\u9879 id \u5FC5\u987B\u552F\u4E00": "Each item id must be unique"
       };
       var templates = [
+        [/^正在重新定位 (\d+) \/ (\d+) 项$/, (_, done, total) => `Locating skipped suggestions: ${done} / ${total}`],
+        [/^已放回待审列表 (\d+) 项，仍跳过 (\d+) 项。未写入正文。$/, (_, found, left) => `Returned to review: ${found}. Still skipped: ${left}. No source changes.`],
         [/^将接受 (\d+) 项剩余建议。$/, (_, count) => `Accept ${count} remaining ${count === "1" ? "suggestion" : "suggestions"}.`],
         [/^正在全部接受：已处理 (\d+) \/ (\d+) 项$/, (_, done, total) => `Accepting all: ${done} / ${total} processed`],
         [/^搜索结果 (\d+) \/ (\d+)$/, (_, position, total) => `Search matches ${position} / ${total}`],
@@ -995,7 +1041,7 @@ button,input,select,textarea{font:inherit;color:inherit}button{border:1px solid 
 .setup-skips{width:100%;text-align:left;color:var(--green);font-weight:550;padding:11px 12px}
 .skip-dialog{width:min(540px,calc(100vw - 32px));max-height: min(690px,85vh);padding:18px 20px 12px;border:1px solid var(--line);border-radius:12px;color:inherit;box-shadow:0 14px 56px #14253635}
 .skip-dialog[open]{display:flex;flex-direction:column}.skip-dialog::backdrop{background:#14253652}
-.skip-row,.skip-pages{display:flex;align-items:center;gap:10px}.skip-row h2{margin:0;font-size:16px}.skip-count{background:#eaf4ee;color:var(--green);padding:2px 8px;border-radius:12px;font-weight:600}.skip-close{margin-left:auto;padding:3px 9px;font-size:16px}
+.skip-row,.skip-pages{display:flex;align-items:center;gap:10px}.skip-row h2{margin:0;font-size:16px}.skip-count{background:#eaf4ee;color:var(--green);padding:2px 8px;border-radius:12px;font-weight:600}.skip-all{margin-left:auto;color:var(--green);padding:5px 10px;font-weight:550}.skip-dialog>.skip-row{flex-wrap:wrap}.skip-close{padding:3px 9px;font-size:16px}
 .skip-message{font-size:12px;color:#526173;margin:8px 0 12px}.skip-list{overflow:auto;overscroll-behavior:contain;min-height:0}.skip-list article{border-top:1px solid var(--line);padding:14px 0}
 .skip-list strong{color:#844819;font-size:13px;font-weight:600;overflow-wrap:anywhere}.skip-list button{margin-left:auto;color:var(--green);border-color:#bad4c7;font-size:12px;padding:5px 10px}
 .skip-list .path{margin:0 0 8px;overflow-wrap:anywhere}.skip-text{display:grid;gap:2px}.skip-text pre{margin:0;padding:6px 9px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 ui-monospace,monospace;background:#fcf3ef;color:#7b4029;border-radius:4px}.skip-text pre+pre{color:#14573e;background:#edf7f0}
@@ -1075,6 +1121,79 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
     }
   });
 
+  // src/relocate.js
+  var require_relocate = __commonJS({
+    "src/relocate.js"(exports, module) {
+      "use strict";
+      var Core2 = require_suggestions();
+      var validCode = (code) => typeof code === "string" && (code === "" || Object.hasOwn(Core2.skipped, code));
+      var changed = () => new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+      function targets(pack, decisions, file) {
+        const files = /* @__PURE__ */ new Map();
+        let index = 0;
+        for (const item of pack?.suggestions || []) {
+          if (file && item.file !== file) continue;
+          if (decisions[item.reviewKey]?.state === "skipped") {
+            if (!files.has(item.file)) files.set(item.file, []);
+            files.get(item.file).push({ index, file: item.file, reviewKey: item.reviewKey });
+          }
+          index++;
+        }
+        return [...files.values()].flat();
+      }
+      function validate(pack, decisions, file, results) {
+        const expected = targets(pack, decisions, file);
+        if (!Array.isArray(results) || expected.length !== results.length) throw changed();
+        return expected.map(({ reviewKey }, i) => {
+          const row = results[i];
+          if (row?.reviewKey !== reviewKey || !validCode(row.code)) throw changed();
+          return { reviewKey, state: row.code ? "skipped" : "pending", code: row.code };
+        });
+      }
+      async function scan(targets2, { itemAt, check, assertCurrent, progress }) {
+        const results = [];
+        const report = () => progress?.(results.length, targets2.length);
+        report();
+        for (let offset = 0; offset < targets2.length; ) {
+          assertCurrent();
+          const file = targets2[offset].file;
+          const items = [];
+          let size = 0;
+          while (offset < targets2.length && targets2[offset].file === file && items.length < 64 && size < 131072) {
+            const row = targets2[offset++];
+            const item = await itemAt(row.index, offset - 1);
+            if (!item || item.file !== file || item.reviewKey !== row.reviewKey) throw changed();
+            items.push(item);
+            size += item.original.length + item.replacement.length + (item.before?.length || 0) + (item.after?.length || 0);
+          }
+          let done = 0;
+          while (done < items.length) {
+            assertCurrent();
+            const response = await check(file, items.slice(done));
+            assertCurrent();
+            if (!response.ok) {
+              if (!["file_not_ready", "tracking_out_of_sync"].includes(response.code)) throw Object.assign(new Error(response.code), { code: response.code, file });
+              while (offset < targets2.length && targets2[offset].file === file) offset++;
+              while (results.length < offset) results.push({ ...targets2[results.length], code: response.code });
+              report();
+              break;
+            }
+            const codes = response.codes;
+            if (!Array.isArray(codes) || !codes.length || done + codes.length > items.length) throw changed();
+            for (const code of codes) {
+              if (!validCode(code)) throw changed();
+              results.push({ ...targets2[results.length], id: items[done++].id, code });
+            }
+            report();
+          }
+        }
+        assertCurrent();
+        return results;
+      }
+      module.exports = { targets, validate, scan };
+    }
+  });
+
   // src/skippedPanel.js
   var require_skippedPanel = __commonJS({
     "src/skippedPanel.js"(exports, module) {
@@ -1084,6 +1203,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         const find = (selector) => dialog.querySelector(selector);
         const list = find(".skip-list"), message = find(".skip-message");
         const previous = find(".skip-previous"), next = find(".skip-next");
+        const all = find(".skip-all");
         let page = 0, generation = 0, scrollTop = 0;
         function close() {
           generation++;
@@ -1092,7 +1212,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         async function show(requested = 0, feedback = "", restoreScroll = false) {
           const own = ++generation;
           if (!dialog.open) dialog.showModal();
-          previous.disabled = next.disabled = true;
+          all.disabled = previous.disabled = next.disabled = true;
           find(".skip-pages").hidden = true;
           list.replaceChildren();
           find(".skip-count").textContent = "";
@@ -1103,7 +1223,13 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
             if (own !== generation || !dialog.open) return;
             if (!data.ok) throw new Error(data.error);
             page = data.page;
-            message.textContent = feedback || (data.total ? t("\u91CD\u65B0\u5B9A\u4F4D\u53EA\u68C0\u67E5\u6240\u9009\u5EFA\u8BAE\uFF0C\u5199\u5165\u524D\u4ECD\u9700\u786E\u8BA4\u3002") : t("\u5F53\u524D\u8303\u56F4\u6CA1\u6709\u5DF2\u8DF3\u8FC7\u7684\u5EFA\u8BAE"));
+            all.disabled = !data.total;
+            all.onclick = () => {
+              if (generation !== own || !data.total) return;
+              close();
+              retry({ all: true, signature: data.signature, scope: data.file });
+            };
+            message.textContent = feedback || (data.total ? t("\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D\u4F1A\u68C0\u67E5\u5F53\u524D\u8303\u56F4\u7684\u6240\u6709\u8DF3\u8FC7\u9879\uFF0C\u5339\u914D\u6210\u529F\u7684\u56DE\u5230\u5F85\u5BA1\u5217\u8868\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63A5\u53D7\u3002") : t("\u5F53\u524D\u8303\u56F4\u6CA1\u6709\u5DF2\u8DF3\u8FC7\u7684\u5EFA\u8BAE"));
             find(".skip-count").textContent = String(data.total);
             find(".skip-page").textContent = page + 1 + " / " + data.pages;
             find(".skip-pages").hidden = data.pages < 2;
@@ -1212,6 +1338,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
   var PageModal = require_pageModal();
   var PanelStyles = require_panelStyles();
   var Skipped = require_skipped();
+  var Relocate = require_relocate();
   var SkippedPanel = require_skippedPanel();
   var BulkAcceptance = require_bulkAcceptance();
   if (!document.querySelector("[data-suggestion-importer]")) mount();
@@ -1231,7 +1358,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
  </div><div class="review-view" hidden><div class="message review-message" role="status" aria-live="polite">\u7B49\u5F85\u5BFC\u5165\u5EFA\u8BAE\u5305</div><button class="repair" hidden>\u91CD\u65B0\u5EFA\u7ACB\u5B9A\u4F4D\uFF08\u4FDD\u7559\u51B3\u5B9A\uFF09</button><div class="pending"></div></div></div>
  <button class="resize" aria-label="\u62D6\u52A8\u53F3\u4E0B\u89D2\u8C03\u6574\u5927\u5C0F\uFF1B\u65B9\u5411\u952E\u5FAE\u8C03" title="\u62D6\u52A8\u53F3\u4E0B\u89D2\u8C03\u6574\u5927\u5C0F\uFF1B\u65B9\u5411\u952E\u5FAE\u8C03"></button>
 </section><button class="launch">\u5BFC\u5165\u4FEE\u6539\u5EFA\u8BAE</button><dialog class="skip-dialog" aria-labelledby="skip-title">
- <div class="skip-row"><h2 id="skip-title">\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE</h2><span class="skip-count"></span><button class="skip-close" aria-label="\u5173\u95ED\u5217\u8868" autofocus>\xD7</button></div>
+ <div class="skip-row"><h2 id="skip-title">\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE</h2><span class="skip-count"></span><button class="skip-all">\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D</button><button class="skip-close" aria-label="\u5173\u95ED\u5217\u8868" autofocus>\xD7</button></div>
  <p class="skip-message" role="status"></p><div class="skip-list"></div>
  <div class="skip-pages" hidden><button class="skip-previous">\u4E0A\u4E00\u9875</button><span class="skip-page"></span><button class="skip-next">\u4E0B\u4E00\u9875</button></div>
 </dialog><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">\u5168\u90E8\u63A5\u53D7\u5269\u4F59\u5EFA\u8BAE\uFF1F</h2><p class="bulk-summary"></p><p class="muted">\u6BCF\u9879\u4ECD\u4F1A\u6838\u5BF9\u6700\u65B0\u539F\u6587\uFF1B\u8FC7\u65F6\u6216\u4E0D\u552F\u4E00\u7684\u5EFA\u8BAE\u4F1A\u8DF3\u8FC7\u3002\u6267\u884C\u4E2D\u53EF\u4EE5\u70B9\u51FB\u505C\u6B62\u3002</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>\u53D6\u6D88</button><button class="primary bulk-confirm-accept">\u786E\u8BA4\u5168\u90E8\u63A5\u53D7</button></div></dialog>`;
@@ -1334,6 +1461,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       return runtime.message({ type: "skippedPage", lease: reviewLease, file, page });
     }
     function feedback(result) {
+      if (result?.summary) return t(result.summary);
       if (!result?.state) return "";
       return t(result.state === "written" ? "\u5DF2\u5199\u5165" : result.state === "rejected" ? "\u5DF2\u62D2\u7EDD" : Core.skipped[result.code] || "\u5DF2\u8DF3\u8FC7\uFF1A" + result.code);
     }
@@ -1382,7 +1510,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         const timer = setTimeout(() => {
           cleanup();
           reject(Object.assign(new Error(t("\u9875\u9762\u8FDE\u63A5\u8D85\u65F6")), { code: "bridge_timeout" }));
-        }, method === "prepare" ? 25e3 : 8e3);
+        }, ["prepare", "checkSkipped"].includes(method) ? 25e3 : 8e3);
         function cleanup() {
           clearTimeout(timer);
           window.removeEventListener("message", handler);
@@ -1982,7 +2110,51 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       if (!response.ok) throw new Error(response.error);
       return response.pack;
     }
+    async function relocateAll(request, pack) {
+      batch.stop();
+      singleReview = true;
+      showScreen("review");
+      $(".drawer").hidden = false;
+      $(".pending").replaceChildren();
+      status("\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D\u2026");
+      const params = { lease: reviewLease, file: reviewFile, signature: request.signature };
+      async function message(type, extra = {}) {
+        const response = await runtime.message({ ...params, type, ...extra });
+        if (!response.ok) throw Object.assign(new Error(response.error), { code: response.code });
+        return response;
+      }
+      const targets = persistent ? (await message("relocationPlan")).targets : Relocate.targets(localPack, localDecisions, reviewFile);
+      let buffer = [], start2 = 0;
+      const rows = await Relocate.scan(targets, {
+        assertCurrent,
+        async itemAt(index, offset) {
+          if (!persistent) return pack.suggestions[index];
+          if (offset >= start2 + buffer.length) {
+            const indexes = targets.slice(offset, offset + 32).map((row) => row.index);
+            const page = await runtime.message({ type: "items", ref: pack.ref, index: indexes });
+            if (!page.ok) throw new Error(page.error);
+            buffer = page.items;
+            start2 = offset;
+          }
+          return buffer[offset - start2];
+        },
+        check: (file, items) => call("checkSkipped", { projectId: owner, file, items }),
+        progress: (done, total) => status("\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D " + done + " / " + total + " \u9879")
+      });
+      assertCurrent();
+      if (persistent) await message("finishRelocation", { results: rows.map(({ reviewKey, code }) => ({ reviewKey, code })) });
+      else for (const row of Relocate.validate(localPack, localDecisions, reviewFile, rows)) {
+        if (row.state === "pending") delete localDecisions[row.reviewKey];
+        else localDecisions[row.reviewKey] = row;
+      }
+      assertCurrent();
+      const recovered = rows.filter((row) => !row.code).length;
+      revisitResult = { summary: "\u5DF2\u653E\u56DE\u5F85\u5BA1\u5217\u8868 " + recovered + " \u9879\uFF0C\u4ECD\u8DF3\u8FC7 " + (rows.length - recovered) + " \u9879\u3002\u672A\u5199\u5165\u6B63\u6587\u3002" };
+      singleReview = false;
+      return rows;
+    }
     async function start(retry = null) {
+      const single = Boolean(retry && !retry.all);
       if (contextLost || running || starting) return;
       const epoch = ++startEpoch;
       starting = true;
@@ -2004,12 +2176,15 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         if ($("#review-scope").value === "current" && !reviewFile) throw new Error("\u6E90\u7801\u7F16\u8F91\u5668\u672A\u5C31\u7EEA");
         if (retry && reviewFile !== retry.scope) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
         if (persistent) {
-          session = await runtime.message({ type: "session", pack, acquire: true, file: reviewFile, retryKey: retry?.reviewKey, signature: retry?.signature });
+          session = await runtime.message({ type: "session", pack, acquire: true, file: reviewFile, retryKey: retry?.reviewKey, relocateAll: retry?.all, signature: retry?.signature });
           if (!session.ok) throw Object.assign(new Error(session.error), { code: session.code });
           reviewLease = session.lease;
           lastRenew = Date.now();
           showShared(session.summary);
           pack = session.reviewPack || session.pack;
+        } else if (retry?.all) {
+          pack = reviewFile ? { ...localPack, suggestions: localPack.suggestions.flatMap((item, index) => item.file === reviewFile ? [{ ...item, sourceIndex: index }] : []) } : localPack;
+          session.decisions = { ...localDecisions };
         } else if (retry) {
           pack = Skipped.single(localPack, localDecisions, reviewFile, retry.reviewKey);
         } else {
@@ -2061,7 +2236,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       try {
         decisionUpdates = [];
         await call("begin", { ledgers: session.ledgers, mode: reviewMode, file: reviewFile });
-        const catalogId = crypto.randomUUID();
+        let catalogId = crypto.randomUUID();
         let itemBuffer = [], bufferStart = -1;
         const itemAt = persistent ? async (index) => {
           if (index < bufferStart || index >= bufferStart + itemBuffer.length) {
@@ -2077,38 +2252,61 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           if (!fetched.ok) throw new Error(fetched.error);
           return fetched.items;
         } : async (index) => pack.suggestions.slice(index, index + 32) });
-        const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single: Boolean(retry), revisited: (result) => {
-          revisitResult = result || {};
-        }, presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }), observe: (fn) => {
-          reconcileReview = fn;
-          if (fn && decisionUpdates.length) {
-            const updates = decisionUpdates;
-            decisionUpdates = [];
-            fn(updates);
+        const results = await Runner.run(pack, {
+          projectId: owner,
+          assertCurrent,
+          call,
+          unavailable,
+          single,
+          relocateFirst: retry?.all ? retry : null,
+          relocate: (request) => {
+            catalogId = crypto.randomUUID();
+            return relocateAll(request, pack);
+          },
+          revisited: (result) => {
+            revisitResult = result || {};
+          },
+          presentation: (state) => ({ mode: batch.active ? "setup" : reviewMode, ...state }),
+          observe: (fn) => {
+            reconcileReview = fn;
+            if (fn && decisionUpdates.length) {
+              const updates = decisionUpdates;
+              decisionUpdates = [];
+              fn(updates);
+            }
+          },
+          review: async (item, prepared, options) => {
+            const approval = batch.decision(options.index, prepared);
+            if (approval) return approval;
+            if (skipBuffer.length) await flushSkips();
+            assertCurrent();
+            singleReview = options.single;
+            showScreen(screen);
+            const choice = review(item, prepared, options, itemAt, catalogId, searchIndex);
+            if (revisitResult) {
+              skipPanel.returnToList(feedback(revisitResult));
+              revisitResult = null;
+            }
+            return choice;
+          },
+          record,
+          initialCounts: session.initialCounts,
+          decidedIndexes: session.decidedIndexes,
+          decisionIndexes: session.decisionIndexes,
+          decisions: session.decisions,
+          itemAt,
+          retained: (result) => {
+            if (bridgeRevision) bridgeResults.push({ revision: bridgeRevision, id: result.item.id, state: result.state, code: "retained_decision" });
           }
-        }, review: async (item, prepared, options) => {
-          const approval = batch.decision(options.index, prepared);
-          if (approval) return approval;
-          if (skipBuffer.length) await flushSkips();
-          assertCurrent();
-          singleReview = options.single;
-          showScreen(screen);
-          const choice = review(item, prepared, options, itemAt, catalogId, searchIndex);
-          if (revisitResult) {
-            skipPanel.returnToList(feedback(revisitResult));
-            revisitResult = null;
-          }
-          return choice;
-        }, record, initialCounts: session.initialCounts, decidedIndexes: session.decidedIndexes, decisionIndexes: session.decisionIndexes, decisions: session.decisions, itemAt, retained: (result) => {
-          if (bridgeRevision) bridgeResults.push({ revision: bridgeRevision, id: result.item.id, state: result.state, code: "retained_decision" });
-        } });
-        if (retry) revisitResult = results[0] || {};
+        });
+        if (single) revisitResult = results[0] || {};
         batchCompleted = batch.active;
         const count = (state) => results.filter((result) => result.state === state).length;
         $(".drawer").hidden = false;
         floating.layout();
-        status(retry ? feedback(revisitResult) || "\u5DF2\u8FD4\u56DE\u5217\u8868" : "\u5BA1\u9605\u7ED3\u675F\uFF1A\u5199\u5165 " + count("written") + " \u9879\uFF0C\u62D2\u7EDD " + count("rejected") + " \u9879\uFF0C\u8DF3\u8FC7 " + count("skipped") + " \u9879\uFF0C\u4FDD\u7559\u5148\u524D\u51B3\u5B9A " + count("retained") + " \u9879\u3002");
+        status(retry && revisitResult ? feedback(revisitResult) || "\u5DF2\u8FD4\u56DE\u5217\u8868" : "\u5BA1\u9605\u7ED3\u675F\uFF1A\u5199\u5165 " + count("written") + " \u9879\uFF0C\u62D2\u7EDD " + count("rejected") + " \u9879\uFF0C\u8DF3\u8FC7 " + count("skipped") + " \u9879\uFF0C\u4FDD\u7559\u5148\u524D\u51B3\u5B9A " + count("retained") + " \u9879\u3002");
       } catch (error) {
+        revisitResult = null;
         $(".drawer").hidden = false;
         floating.layout();
         if (error.code === "tracking_out_of_sync") {

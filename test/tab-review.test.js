@@ -171,3 +171,33 @@ test('skip batches require the correct tab and file and never overwrite user dec
   assert.equal((await f.progress.load(project)).decisions[a.reviewKey].state,state);
  }
 });
+
+test('relocation persists only recovered skip removals and refreshed reasons in the leased scope',async()=>{
+ const f=fixture(),a=await f.start(1,'main.tex'),b=await f.start(2,'sections/other.tex');
+ const [x,y,z]=f.catalog.items(project,a.pack.ref,0);
+ for(const [id,s,items] of [[1,a,[x,z]],[2,b,[y]]]){
+  await f.send(id,{type:'saveSkips',lease:s.lease,skips:items.map(({reviewKey})=>({reviewKey,code:'manual_skip'}))});
+ }
+ const {signature}=await f.send(1,{type:'skippedPage',lease:a.lease});
+ const params={lease:a.lease,file:'main.tex',signature};
+ const {targets}=await f.send(1,{...params,type:'relocationPlan'});
+ assert.deepEqual(targets.map(r=>r.index),[0,1]);
+ const results=targets.map(({reviewKey},i)=>({reviewKey,code:i?'ambiguous_match':''}));
+ const commit={...params,type:'finishRelocation',results};
+ await assert.rejects(f.send(1,{...commit,signature:'wrong'}),/已变化/);
+ await assert.rejects(f.send(1,{...commit,file:''}),/已变化/);
+ await assert.rejects(f.send(1,{...commit,results:[results[0],{reviewKey:y.reviewKey,code:''}]}),/已变化/);
+ assert.equal((await f.send(1,{type:'skippedPage'})).total,3);
+ await f.send(1,commit);
+ f.restart();
+ const saved=await f.send(1,{type:'session'});
+ assert.equal(saved.decisions[x.reviewKey],undefined);
+ assert.equal(saved.decisions[z.reviewKey].code,'ambiguous_match');
+ assert.equal(saved.decisions[y.reviewKey].code,'manual_skip');
+ assert.equal(saved.summary.confirmed,0);
+ await f.send(1,{type:'progress',lease:a.lease,decision:{reviewKey:x.reviewKey,state:'written'}});
+ await assert.rejects(f.send(1,commit),/已变化/);
+ assert.equal((await f.progress.load(project)).decisions[x.reviewKey].state,'written');
+ await f.send(1,{type:'reviewRelease',lease:a.lease});
+ await assert.rejects(f.send(1,commit),{code:'review_lease_lost'});
+});

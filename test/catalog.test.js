@@ -19,3 +19,9 @@ test('reusing an old saved descriptor refreshes its cache lifetime before pinnin
  const resumed=catalog.put('p',pack,'saved');catalog.pin('p',resumed.ref,'tab');catalog.parse('p',{...pack,suggestions:pack.suggestions.slice(0,2)});
  assert.equal(resumed.ref,saved.ref);assert.equal(catalog.items('p',resumed.ref,9999)[0].id,'9999');
 });
+test('relocation reads sparse indexes in file order with the same limits and project checks',()=>{
+ const catalog=Catalog.create(webcrypto),meta=catalog.parse('project',pack);
+ assert.deepEqual(catalog.items('project',meta.ref,[9999,4,777]).map(i=>i.id),['9999','4','777']);
+ for(const indexes of [[],[-1],[10000],[0.5],Array(33).fill(1)])assert.throws(()=>catalog.items('project',meta.ref,indexes));
+ assert.throws(()=>catalog.items('other',meta.ref,[0]));
+});

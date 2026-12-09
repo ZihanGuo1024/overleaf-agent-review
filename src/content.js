@@ -12,6 +12,7 @@ const ExtensionRuntime = require('./extensionRuntime');
 const PageModal = require('./pageModal');
 const PanelStyles = require('./panelStyles');
 const Skipped = require('./skipped');
+const Relocate = require('./relocate');
 const SkippedPanel = require('./skippedPanel');
 const BulkAcceptance = require('./bulkAcceptance');
 if (!document.querySelector('[data-suggestion-importer]')) mount();
@@ -30,7 +31,7 @@ function mount() {
  </div><div class="review-view" hidden><div class="message review-message" role="status" aria-live="polite">等待导入建议包</div><button class="repair" hidden>重新建立定位（保留决定）</button><div class="pending"></div></div></div>
  <button class="resize" aria-label="拖动右下角调整大小；方向键微调" title="拖动右下角调整大小；方向键微调"></button>
 </section><button class="launch">导入修改建议</button><dialog class="skip-dialog" aria-labelledby="skip-title">
- <div class="skip-row"><h2 id="skip-title">已跳过建议</h2><span class="skip-count"></span><button class="skip-close" aria-label="关闭列表" autofocus>×</button></div>
+ <div class="skip-row"><h2 id="skip-title">已跳过建议</h2><span class="skip-count"></span><button class="skip-all">全部重新定位</button><button class="skip-close" aria-label="关闭列表" autofocus>×</button></div>
  <p class="skip-message" role="status"></p><div class="skip-list"></div>
  <div class="skip-pages" hidden><button class="skip-previous">上一页</button><span class="skip-page"></span><button class="skip-next">下一页</button></div>
 </dialog><dialog class="bulk-confirm" aria-labelledby="bulk-title"><h2 id="bulk-title">全部接受剩余建议？</h2><p class="bulk-summary"></p><p class="muted">每项仍会核对最新原文；过时或不唯一的建议会跳过。执行中可以点击停止。</p><div class="dialog-actions"><button class="bulk-cancel" autofocus>取消</button><button class="primary bulk-confirm-accept">确认全部接受</button></div></dialog>`;
@@ -101,6 +102,7 @@ function mount() {
     return runtime.message({type:'skippedPage',lease:reviewLease,file,page});
   }
   function feedback(result){
+    if(result?.summary)return t(result.summary);
     if(!result?.state)return '';
     return t(result.state==='written'?'已写入':result.state==='rejected'?'已拒绝':Core.skipped[result.code]||'已跳过：'+result.code);
   }
@@ -134,7 +136,7 @@ function mount() {
           || event.data.id !== id || event.data.capability !== capability) return;
         cleanup(); resolve(event.data.result);
       };
-      const timer = setTimeout(() => { cleanup(); reject(Object.assign(new Error(t('页面连接超时')), { code: 'bridge_timeout' })); }, method === 'prepare' ? 25000 : 8000);
+      const timer = setTimeout(() => { cleanup(); reject(Object.assign(new Error(t('页面连接超时')), { code: 'bridge_timeout' })); }, ['prepare','checkSkipped'].includes(method) ? 25000 : 8000);
       function cleanup() { clearTimeout(timer); window.removeEventListener('message', handler); }
       window.addEventListener('message', handler);
       window.postMessage({ channel: 'codex-suggestions:request', id, capability, method, params }, location.origin);
@@ -446,7 +448,51 @@ function mount() {
     else response=await runtime.message({type:'parse',input});
     if(!response.ok)throw new Error(response.error);return response.pack;
   }
+  async function relocateAll(request,pack) {
+    batch.stop();
+    singleReview=true;
+    showScreen('review');
+    $('.drawer').hidden=false;
+    $('.pending').replaceChildren();
+    status('正在重新定位…');
+    const params={lease:reviewLease,file:reviewFile,signature:request.signature};
+    async function message(type,extra={}) {
+      const response=await runtime.message({...params,type,...extra});
+      if(!response.ok)throw Object.assign(new Error(response.error),{code:response.code});
+      return response;
+    }
+    const targets=persistent ? (await message('relocationPlan')).targets : Relocate.targets(localPack,localDecisions,reviewFile);
+    // Page by skip order so interleaved files do not cost one RPC per item.
+    let buffer=[],start=0;
+    const rows=await Relocate.scan(targets,{
+      assertCurrent,
+      async itemAt(index,offset){
+        if(!persistent)return pack.suggestions[index];
+        if(offset>=start+buffer.length){
+          const indexes=targets.slice(offset,offset+32).map(row=>row.index);
+          const page=await runtime.message({type:'items',ref:pack.ref,index:indexes});
+          if(!page.ok)throw new Error(page.error);
+          buffer=page.items;start=offset;
+        }
+        return buffer[offset-start];
+      },
+      check:(file,items)=>call('checkSkipped',{projectId:owner,file,items}),
+      progress:(done,total)=>status('正在重新定位 '+done+' / '+total+' 项')
+    });
+    assertCurrent();
+    if(persistent)await message('finishRelocation',{results:rows.map(({reviewKey,code})=>({reviewKey,code}))});
+    else for(const row of Relocate.validate(localPack,localDecisions,reviewFile,rows)){
+      if(row.state==='pending')delete localDecisions[row.reviewKey];
+      else localDecisions[row.reviewKey]=row;
+    }
+    assertCurrent();
+    const recovered=rows.filter(row=>!row.code).length;
+    revisitResult={summary:'已放回待审列表 '+recovered+' 项，仍跳过 '+(rows.length-recovered)+' 项。未写入正文。'};
+    singleReview=false;
+    return rows;
+  }
   async function start(retry=null) {
+    const single=Boolean(retry && !retry.all);
     if (contextLost || running || starting) return;
     const epoch = ++startEpoch;
     starting = true;skipPanel.close();skipControls(); $('.start').disabled = true;trackingFile=null;trackingRetry=null;$('.repair').hidden=true;status('正在准备审阅…');
@@ -460,7 +506,11 @@ function mount() {
       reviewFile=$('#review-scope').value==='current'?current.file:'';
       if($('#review-scope').value==='current'&&!reviewFile)throw new Error('源码编辑器未就绪');
       if(retry && reviewFile!==retry.scope)throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
-      if(persistent){session=await runtime.message({type:'session',pack,acquire:true,file:reviewFile,retryKey:retry?.reviewKey,signature:retry?.signature});if(!session.ok)throw Object.assign(new Error(session.error),{code:session.code});reviewLease=session.lease;lastRenew=Date.now();showShared(session.summary);pack=session.reviewPack||session.pack}
+      if(persistent){session=await runtime.message({type:'session',pack,acquire:true,file:reviewFile,retryKey:retry?.reviewKey,relocateAll:retry?.all,signature:retry?.signature});if(!session.ok)throw Object.assign(new Error(session.error),{code:session.code});reviewLease=session.lease;lastRenew=Date.now();showShared(session.summary);pack=session.reviewPack||session.pack}
+      else if(retry?.all){
+        pack=reviewFile?{...localPack,suggestions:localPack.suggestions.flatMap((item,index)=>item.file===reviewFile?[{...item,sourceIndex:index}]:[])}:localPack;
+        session.decisions={...localDecisions};
+      }
       else if(retry){pack=Skipped.single(localPack,localDecisions,reviewFile,retry.reviewKey)}
       else {
        localDecisions=Object.create(null);
@@ -477,11 +527,13 @@ function mount() {
     if(!retry){historyMessages=[];$('.history-list').replaceChildren();$('.history-details').open=false}showScreen('review');$('.drawer').hidden=reviewMode==='compact';
     try {
       decisionUpdates=[];await call('begin', {ledgers:session.ledgers,mode:reviewMode,file:reviewFile});
-      const catalogId=crypto.randomUUID();
+      let catalogId=crypto.randomUUID();
       let itemBuffer=[],bufferStart=-1;
       const itemAt=persistent?async index=>{if(index<bufferStart||index>=bufferStart+itemBuffer.length){const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);bufferStart=index;itemBuffer=fetched.items}return itemBuffer[index-bufferStart]}:async index=>pack.suggestions[index];
       searchIndex=SuggestionSearch.create({total:pack.count??pack.suggestions.length,readPage:persistent?async index=>{const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);return fetched.items}:async index=>pack.suggestions.slice(index,index+32)});
-      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single:Boolean(retry), revisited:result=>{revisitResult=result||{}}, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:async(item,prepared,options)=>{
+      const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single, relocateFirst:retry?.all?retry:null,
+        relocate:request=>{catalogId=crypto.randomUUID();return relocateAll(request,pack)},
+        revisited:result=>{revisitResult=result||{}}, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:async(item,prepared,options)=>{
         const approval=batch.decision(options.index,prepared);if(approval)return approval;
         if(skipBuffer.length)await flushSkips();
         assertCurrent();singleReview=options.single;showScreen(screen);
@@ -489,10 +541,11 @@ function mount() {
         if(revisitResult){skipPanel.returnToList(feedback(revisitResult));revisitResult=null}
         return choice;
       }, record, initialCounts:session.initialCounts, decidedIndexes:session.decidedIndexes, decisionIndexes:session.decisionIndexes, decisions:session.decisions, itemAt, retained:result=>{if(bridgeRevision)bridgeResults.push({revision:bridgeRevision,id:result.item.id,state:result.state,code:'retained_decision'})} });
-      if(retry)revisitResult=results[0]||{};
+      if(single)revisitResult=results[0]||{};
       batchCompleted=batch.active;const count = state => results.filter(result => result.state === state).length;
-      $('.drawer').hidden=false;floating.layout();status(retry?(feedback(revisitResult)||'已返回列表'):'审阅结束：写入 ' + count('written') + ' 项，拒绝 ' + count('rejected') + ' 项，跳过 ' + count('skipped') + ' 项，保留先前决定 ' + count('retained') + ' 项。');
+      $('.drawer').hidden=false;floating.layout();status(retry&&revisitResult?(feedback(revisitResult)||'已返回列表'):'审阅结束：写入 ' + count('written') + ' 项，拒绝 ' + count('rejected') + ' 项，跳过 ' + count('skipped') + ' 项，保留先前决定 ' + count('retained') + ' 项。');
     } catch (error) {
+      revisitResult=null;
       $('.drawer').hidden=false;floating.layout();
       if(error.code==='tracking_out_of_sync'){trackingFile=error.file;trackingRetry=retry;$('.repair').hidden=false;status('定位记录与当前正文不一致，审阅已暂停。可重新建立定位，保留接受／拒绝决定。')}
       else if(error.code==='review_file_mismatch')status('文件已切换，全部接受已停止；剩余建议保留');

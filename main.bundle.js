@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
@@ -2267,6 +2268,9 @@
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
         "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55": "Source tracking is out of sync. Locate this item individually to rebuild tracking.",
+        "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D": "Locate all again",
+        "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D\u4F1A\u68C0\u67E5\u5F53\u524D\u8303\u56F4\u7684\u6240\u6709\u8DF3\u8FC7\u9879\uFF0C\u5339\u914D\u6210\u529F\u7684\u56DE\u5230\u5F85\u5BA1\u5217\u8868\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63A5\u53D7\u3002": "Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.",
         "\u5DF2\u8DF3\u8FC7": "Skipped",
         "\u67E5\u770B\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "View skipped suggestions",
         "\u5DF2\u8DF3\u8FC7\u5EFA\u8BAE": "Skipped suggestions",
@@ -2443,6 +2447,8 @@
         "\u6BCF\u9879 id \u5FC5\u987B\u552F\u4E00": "Each item id must be unique"
       };
       var templates = [
+        [/^正在重新定位 (\d+) \/ (\d+) 项$/, (_, done, total) => `Locating skipped suggestions: ${done} / ${total}`],
+        [/^已放回待审列表 (\d+) 项，仍跳过 (\d+) 项。未写入正文。$/, (_, found, left) => `Returned to review: ${found}. Still skipped: ${left}. No source changes.`],
         [/^将接受 (\d+) 项剩余建议。$/, (_, count) => `Accept ${count} remaining ${count === "1" ? "suggestion" : "suggestions"}.`],
         [/^正在全部接受：已处理 (\d+) \/ (\d+) 项$/, (_, done, total) => `Accepting all: ${done} / ${total} processed`],
         [/^搜索结果 (\d+) \/ (\d+)$/, (_, position, total) => `Search matches ${position} / ${total}`],
@@ -2577,7 +2583,7 @@
       var Navigation = require_navigation();
       var { characterEdits } = require_characterEdits();
       function create({ adapter: adapter2, preview: preview2, crypto }) {
-        let pending = null, generation = 0, scan = null, language = "zh-CN", presentation = { mode: "compact" }, reviewFile = "";
+        let probe = null, pending = null, generation = 0, scan = null, language = "zh-CN", presentation = { mode: "compact" }, reviewFile = "";
         const receipts = /* @__PURE__ */ new Map(), ledgers = /* @__PURE__ */ new Map();
         let journals = [];
         const textCache = /* @__PURE__ */ new WeakMap(), navigationCache = /* @__PURE__ */ new WeakMap();
@@ -2652,6 +2658,7 @@
           if (pending) preview2.clear({ token: pending.token });
           pending = null;
           scan = null;
+          probe = null;
           return { ok: true };
         }
         function navigation(params) {
@@ -2705,6 +2712,35 @@
           }
           if (params.complete === true && !params.items.length && scan.index.catalogId) scan.index.complete = true;
           return { ok: true, scanId: scan.id, processed, matches };
+        }
+        async function checkSkipped({ projectId, file, items }) {
+          const attempt = generation;
+          if (!current(projectId)) return failure("project_changed");
+          if (reviewFile && reviewFile !== file) return failure("review_file_mismatch");
+          if (!Array.isArray(items) || !items.length || items.length > 64 || items.some((item) => Core.normalizePath(item.file) !== file)) return failure("invalid_batch");
+          const ready = adapter2.path() === file && adapter2.view() || await adapter2.open(file, projectId, () => attempt === generation);
+          if (attempt !== generation) return failure("cancelled");
+          if (!current(projectId)) return failure("project_changed");
+          const view = ready && adapter2.path() === file && adapter2.view();
+          if (!view) return failure("file_not_ready");
+          const text = textOf(view);
+          if (!probe || probe.file !== file || probe.text !== text || probe.doc !== view.state.doc) {
+            const saved = ledgers.get(key(projectId, file));
+            const ledger = saved && { base: saved.base, current: saved.current, edits: [...saved.edits], history: [...saved.history || []], version: 0 };
+            if (ledger && !Rebase.sync(ledger, text).ok) return failure("tracking_out_of_sync");
+            probe = { file, text, doc: view.state.doc, ledger };
+          }
+          const codes = [], started = performance.now();
+          for (const raw of items) {
+            const match = Rebase.resolve(text, Core.normalizeItem(raw), probe.ledger);
+            if (!match.ok) codes.push(match.code);
+            else {
+              const edits = match.characterChanges || characterEdits(match.patch, text);
+              codes.push(!edits ? "diff_too_complex" : edits.length ? "" : "no_change");
+            }
+            if (performance.now() - started >= 8) break;
+          }
+          return { ok: true, codes };
         }
         async function prepare(params) {
           const item = Core.normalizeItem(params.item), owner = params.projectId;
@@ -2852,7 +2888,7 @@
           if (pending?.inline) preview2.labels({ labels: previewLabels(pending.item, pending.line) });
           return { ok: true };
         }
-        return { prepare, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
+        return { prepare, checkSkipped, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
       }
       module.exports = { create };
     }
@@ -5412,7 +5448,7 @@
       if (message.method === "snapshot") return service.snapshot();
       if (message.method === "cancel") return service.cancel();
       if (message.method === "project") return { ok: true, projectId: adapter.projectId(), file: adapter.path() };
-      if (!["prepare", "status", "apply", "navigation"].includes(message.method)) return { ok: false, code: "unknown_method" };
+      if (!["prepare", "status", "apply", "navigation", "checkSkipped"].includes(message.method)) return { ok: false, code: "unknown_method" };
       if (!message.params?.projectId || adapter.projectId() !== message.params.projectId) return { ok: false, code: "project_changed" };
       return service[message.method](message.params);
     }).catch((error) => ({ ok: false, code: "bridge_failed", error: error.message }));

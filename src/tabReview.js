@@ -1,5 +1,6 @@
 'use strict';
 const Skipped=require('./skipped');
+const Relocate=require('./relocate');
 const Core=require('./suggestions'),Counts=require('./reviewCounts');
 // One file owner at a time. Session storage survives MV3 worker suspension;
 // renewals are cheap and never read/re-hash the manuscript or suggestion pack.
@@ -34,6 +35,17 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
    const s=await state(project);
    return {ok:true,...Skipped.page(s.pack,s.decisions,file,message.page),file,signature:s.signature};
   }
+  if(message.type==='relocationPlan'||message.type==='finishRelocation'){
+   const l=requireLease(rows,project,who,message.lease),s=await state(project);
+   if(message.signature!==s.signature||l.file!==message.file)throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
+   if(message.type==='relocationPlan')return {ok:true,targets:Relocate.targets(s.pack,s.decisions,l.file)};
+   const changes=Relocate.validate(s.pack,s.decisions,l.file,message.results);
+   const reopened=changes.filter(row=>row.state==='pending').map(row=>row.reviewKey);
+   const skips=changes.filter(row=>row.state==='skipped'&&s.decisions[row.reviewKey].code!==row.code);
+   if(reopened.length||skips.length)await progress.save(project,{reopened,skips});
+   update(s,changes);
+   return {ok:true};
+  }
   if(message.type==='saveSkips'){
    const l=requireLease(rows,project,who,message.lease),s=await state(project);
    if(!Array.isArray(message.skips)||message.skips.length>64)throw new Error('Invalid skip batch');
@@ -48,7 +60,7 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
   }
   if(message.type==='session'){
    await subscribe(project,who);let s=await state(project);
-   if(message.retryKey && (message.pack||message.signature!==s.signature))throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
+   if((message.retryKey||message.relocateAll) && (message.pack||message.signature!==s.signature))throw new Error('建议或审阅范围已变化，请重新打开已跳过列表');
    if(message.pack){
     const pack=message.pack.ref?catalog.get(project,message.pack.ref):Core.parsePack(message.pack);
     if(pack.projectId&&pack.projectId!==project)throw new Error('Project mismatch');

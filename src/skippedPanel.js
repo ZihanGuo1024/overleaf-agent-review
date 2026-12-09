@@ -6,6 +6,7 @@ function create({dialog,readPage,retry,t}) {
   const find = selector => dialog.querySelector(selector);
   const list = find('.skip-list'), message = find('.skip-message');
   const previous = find('.skip-previous'), next = find('.skip-next');
+  const all = find('.skip-all');
   let page = 0, generation = 0, scrollTop = 0;
   function close() {
     generation++;
@@ -14,7 +15,7 @@ function create({dialog,readPage,retry,t}) {
   async function show(requested = 0, feedback = '', restoreScroll = false) {
     const own = ++generation;
     if (!dialog.open) dialog.showModal();
-    previous.disabled = next.disabled = true;
+    all.disabled = previous.disabled = next.disabled = true;
     find('.skip-pages').hidden = true;
     list.replaceChildren();
     find('.skip-count').textContent = '';
@@ -25,7 +26,13 @@ function create({dialog,readPage,retry,t}) {
       if (own !== generation || !dialog.open) return;
       if (!data.ok) throw new Error(data.error);
       page = data.page;
-      message.textContent = feedback || (data.total ? t('重新定位只检查所选建议，写入前仍需确认。') : t('当前范围没有已跳过的建议'));
+      all.disabled = !data.total;
+      all.onclick = () => {
+        if (generation !== own || !data.total) return;
+        close();
+        retry({all:true,signature:data.signature,scope:data.file});
+      };
+      message.textContent = feedback || (data.total ? t('全部重新定位会检查当前范围的所有跳过项，匹配成功的回到待审列表，不会自动接受。') : t('当前范围没有已跳过的建议'));
       find('.skip-count').textContent = String(data.total);
       find('.skip-page').textContent = (page + 1) + ' / ' + data.pages;
       find('.skip-pages').hidden = data.pages < 2;

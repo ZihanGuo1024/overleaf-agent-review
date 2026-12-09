@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
         overlapping_change: "\u4E0E\u5DF2\u63A5\u53D7\u4FEE\u6539\u91CD\u53E0\u51B2\u7A81\uFF0C\u8DF3\u8FC7",
@@ -2175,8 +2176,9 @@
           await done;
           return { changed: true, signature };
         }
-        async function save(project, { decision, journal = [], skips = [] }) {
+        async function save(project, { decision, journal = [], skips = [], reopened = [] }) {
           const database = await db(), tx = database.transaction(["decisions", "bases", "edits"], "readwrite"), done = complete(tx);
+          for (const reviewKey of reopened) tx.objectStore("decisions").delete([project, reviewKey]);
           for (const { reviewKey, code } of skips) tx.objectStore("decisions").put({ key: [project, reviewKey], project, state: "skipped", code });
           if (decision) tx.objectStore("decisions").put({ key: [project, decision.reviewKey], project, state: decision.state, code: decision.code || "" });
           for (const entry of journal) {
@@ -2301,8 +2303,11 @@
         function items(project, ref, index) {
           const pack = get(project, ref), values = [];
           let bytes = 0;
-          if (!Number.isInteger(index) || index < 0 || index >= pack.suggestions.length) throw new Error("\u5EFA\u8BAE\u7D22\u5F15\u65E0\u6548");
-          for (const item of pack.suggestions.slice(index, index + 32)) {
+          const valid = (i) => Number.isInteger(i) && i >= 0 && i < pack.suggestions.length;
+          const sparse = Array.isArray(index);
+          if (sparse ? !index.length || index.length > 32 || !index.every(valid) : !valid(index)) throw new Error("\u5EFA\u8BAE\u7D22\u5F15\u65E0\u6548");
+          const page = sparse ? index.map((i) => pack.suggestions[i]) : pack.suggestions.slice(index, index + 32);
+          for (const item of page) {
             const size = JSON.stringify(item).length;
             if (values.length && bytes + size > 131072) break;
             values.push(item);
@@ -2366,6 +2371,79 @@
     }
   });
 
+  // src/relocate.js
+  var require_relocate = __commonJS({
+    "src/relocate.js"(exports, module) {
+      "use strict";
+      var Core2 = require_suggestions();
+      var validCode = (code) => typeof code === "string" && (code === "" || Object.hasOwn(Core2.skipped, code));
+      var changed = () => new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+      function targets(pack, decisions, file) {
+        const files = /* @__PURE__ */ new Map();
+        let index = 0;
+        for (const item of pack?.suggestions || []) {
+          if (file && item.file !== file) continue;
+          if (decisions[item.reviewKey]?.state === "skipped") {
+            if (!files.has(item.file)) files.set(item.file, []);
+            files.get(item.file).push({ index, file: item.file, reviewKey: item.reviewKey });
+          }
+          index++;
+        }
+        return [...files.values()].flat();
+      }
+      function validate(pack, decisions, file, results) {
+        const expected = targets(pack, decisions, file);
+        if (!Array.isArray(results) || expected.length !== results.length) throw changed();
+        return expected.map(({ reviewKey }, i) => {
+          const row = results[i];
+          if (row?.reviewKey !== reviewKey || !validCode(row.code)) throw changed();
+          return { reviewKey, state: row.code ? "skipped" : "pending", code: row.code };
+        });
+      }
+      async function scan(targets2, { itemAt, check, assertCurrent, progress: progress2 }) {
+        const results = [];
+        const report = () => progress2?.(results.length, targets2.length);
+        report();
+        for (let offset = 0; offset < targets2.length; ) {
+          assertCurrent();
+          const file = targets2[offset].file;
+          const items = [];
+          let size = 0;
+          while (offset < targets2.length && targets2[offset].file === file && items.length < 64 && size < 131072) {
+            const row = targets2[offset++];
+            const item = await itemAt(row.index, offset - 1);
+            if (!item || item.file !== file || item.reviewKey !== row.reviewKey) throw changed();
+            items.push(item);
+            size += item.original.length + item.replacement.length + (item.before?.length || 0) + (item.after?.length || 0);
+          }
+          let done = 0;
+          while (done < items.length) {
+            assertCurrent();
+            const response = await check(file, items.slice(done));
+            assertCurrent();
+            if (!response.ok) {
+              if (!["file_not_ready", "tracking_out_of_sync"].includes(response.code)) throw Object.assign(new Error(response.code), { code: response.code, file });
+              while (offset < targets2.length && targets2[offset].file === file) offset++;
+              while (results.length < offset) results.push({ ...targets2[results.length], code: response.code });
+              report();
+              break;
+            }
+            const codes = response.codes;
+            if (!Array.isArray(codes) || !codes.length || done + codes.length > items.length) throw changed();
+            for (const code of codes) {
+              if (!validCode(code)) throw changed();
+              results.push({ ...targets2[results.length], id: items[done++].id, code });
+            }
+            report();
+          }
+        }
+        assertCurrent();
+        return results;
+      }
+      module.exports = { targets, validate, scan };
+    }
+  });
+
   // src/reviewCounts.js
   var require_reviewCounts = __commonJS({
     "src/reviewCounts.js"(exports, module) {
@@ -2403,6 +2481,7 @@
     "src/tabReview.js"(exports, module) {
       "use strict";
       var Skipped = require_skipped();
+      var Relocate = require_relocate();
       var Core2 = require_suggestions();
       var Counts = require_reviewCounts();
       function create({ progress: progress2, catalog: catalog2, storage, crypto: crypto2, broadcast = () => {
@@ -2496,6 +2575,17 @@
               const s = await state(project);
               return { ok: true, ...Skipped.page(s.pack, s.decisions, file, message.page), file, signature: s.signature };
             }
+            if (message.type === "relocationPlan" || message.type === "finishRelocation") {
+              const l = requireLease(rows, project, who, message.lease), s = await state(project);
+              if (message.signature !== s.signature || l.file !== message.file) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+              if (message.type === "relocationPlan") return { ok: true, targets: Relocate.targets(s.pack, s.decisions, l.file) };
+              const changes = Relocate.validate(s.pack, s.decisions, l.file, message.results);
+              const reopened = changes.filter((row) => row.state === "pending").map((row) => row.reviewKey);
+              const skips = changes.filter((row) => row.state === "skipped" && s.decisions[row.reviewKey].code !== row.code);
+              if (reopened.length || skips.length) await progress2.save(project, { reopened, skips });
+              update(s, changes);
+              return { ok: true };
+            }
             if (message.type === "saveSkips") {
               const l = requireLease(rows, project, who, message.lease), s = await state(project);
               if (!Array.isArray(message.skips) || message.skips.length > 64) throw new Error("Invalid skip batch");
@@ -2512,7 +2602,7 @@
             if (message.type === "session") {
               await subscribe(project, who);
               let s = await state(project);
-              if (message.retryKey && (message.pack || message.signature !== s.signature)) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
+              if ((message.retryKey || message.relocateAll) && (message.pack || message.signature !== s.signature)) throw new Error("\u5EFA\u8BAE\u6216\u5BA1\u9605\u8303\u56F4\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u5DF2\u8DF3\u8FC7\u5217\u8868");
               if (message.pack) {
                 const pack2 = message.pack.ref ? catalog2.get(project, message.pack.ref) : Core2.parsePack(message.pack);
                 if (pack2.projectId && pack2.projectId !== project) throw new Error("Project mismatch");
@@ -2633,7 +2723,7 @@
       if (message.type === "parse") return { ok: true, pack: catalog.parse(projectId, message.input) };
       if (message.type === "parseChunk") return { ok: true, pack: catalog.chunk(projectId, message) };
       if (message.type === "items") return { ok: true, items: catalog.items(projectId, message.ref, message.index) };
-      if (["session", "progress", "skippedPage", "saveSkips", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
+      if (["session", "progress", "skippedPage", "saveSkips", "relocationPlan", "finishRelocation", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
         if (message.type === "clearTracking" && message.projectId !== projectId) throw new Error("Project mismatch");
         return review.handle(projectId, { tabId: sender.tab?.id, clientId: message.clientId }, message);
       }
