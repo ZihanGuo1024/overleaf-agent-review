@@ -7,6 +7,7 @@ const Navigation = require('./navigation');
 
 const { characterEdits } = require('./characterEdits');
 function create({ adapter, preview, crypto }) {
+  let scanOrigin = null, scanDestination = '', revision = 0;
   let probe = null, pending = null, generation = 0, scan = null, language='zh-CN',presentation={mode:'compact'},reviewFile='';
   const receipts = new Map(), ledgers = new Map();
   let journals=[];const textCache=new WeakMap(), navigationCache=new WeakMap();
@@ -41,6 +42,8 @@ function create({ adapter, preview, crypto }) {
   }
   function cancel() {
     generation++;
+    scanOrigin = null;
+    scanDestination = '';
     if (pending) preview.clear({ token: pending.token });
     pending = null; scan = null; probe = null;
     return { ok: true };
@@ -93,18 +96,24 @@ function create({ adapter, preview, crypto }) {
     if (reviewFile && reviewFile !== file) return failure('review_file_mismatch');
     if (!Array.isArray(items) || !items.length || items.length > 64 ||
         items.some(item => Core.normalizePath(item.file) !== file)) return failure('invalid_batch');
-    const ready = adapter.path() === file && adapter.view() ||
+    const before = adapter.path();
+    if (scanOrigin === null) scanOrigin = before || '';
+    if (scanDestination && before !== scanDestination) return failure('file_changed');
+    const ready = before === file && adapter.view() ||
       await adapter.open(file, projectId, () => attempt === generation);
     if (attempt !== generation) return failure('cancelled');
     if (!current(projectId)) return failure('project_changed');
-    const view = ready && adapter.path() === file && adapter.view();
+    const after = adapter.path();
+    if (after && after !== before && after !== file) return failure('file_changed');
+    scanDestination = after;
+    const view = ready && after === file && adapter.view();
     if (!view) return failure('file_not_ready');
     const text = textOf(view);
-    if (!probe || probe.file !== file || probe.text !== text || probe.doc !== view.state.doc) {
+    if (!probe || probe.file !== file || probe.text !== text) {
       const saved = ledgers.get(key(projectId,file));
       const ledger = saved && {base:saved.base,current:saved.current,edits:[...saved.edits],history:[...(saved.history||[])],version:0};
       if (ledger && !Rebase.sync(ledger,text).ok) return failure('tracking_out_of_sync');
-      probe = {file,text,doc:view.state.doc,ledger};
+      probe = {file,text,ledger,revision:++revision};
     }
     const codes = [], started = performance.now();
     for (const raw of items) {
@@ -116,11 +125,22 @@ function create({ adapter, preview, crypto }) {
       }
       if (performance.now() - started >= 8) break;
     }
-    return {ok:true,codes};
+    return {ok:true,codes,revision:probe.revision};
+  }
+  async function restoreScanFile({projectId}) {
+    const attempt = generation;
+    if (!current(projectId)) return failure('project_changed');
+    if (reviewFile || !scanOrigin || !scanDestination || scanDestination === scanOrigin ||
+        adapter.path() !== scanDestination) return {ok:true};
+    const ready = await adapter.open(scanOrigin, projectId, () => attempt === generation);
+    if (attempt !== generation) return failure('cancelled');
+    if (!current(projectId)) return failure('project_changed');
+    return ready && adapter.path() === scanOrigin ? {ok:true} : failure('file_not_ready');
   }
   async function prepare(params) {
     const item = Core.normalizeItem(params.item), owner = params.projectId;
     if(reviewFile&&item.file!==reviewFile)return failure('review_file_mismatch');
+    if(scanDestination && adapter.path() !== scanDestination)return failure('file_changed');
     if(params.presentation)presentation={...presentation,...params.presentation};
     cancel(); const attempt = generation;
     if (!current(owner)) return failure('project_changed');
@@ -224,6 +244,6 @@ function create({ adapter, preview, crypto }) {
     return preview.present?.({token:pending.token,mode:presentation.mode,focus:params.focus===true})||{ok:true};
   }
   function setLanguage(params){language=I18n.normalize(params.language);if(pending?.inline)preview.labels({labels:previewLabels(pending.item,pending.line)});return {ok:true}}
-  return { prepare, checkSkipped, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
+  return { prepare, checkSkipped, restoreScanFile, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
 }
 module.exports = { create };

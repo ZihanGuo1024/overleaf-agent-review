@@ -119,3 +119,91 @@ test('unusable tracking for one file cannot discard successful matches in anothe
   const result=await Relocate.scan(h.targets,h.deps);
   assert.deepEqual(result.map(r=>r.code),['tracking_out_of_sync','']);
 });
+
+test('changing text between pages invalidates old matches and rechecks only that file',async()=>{
+  const suggestions=[item('before','second','other.tex'),...Array.from({length:65},(_,i)=>
+    item(String(i),i===0?'unique':i===64?'later':'gone-'+i))];
+  const h=setup(suggestions);
+  h.service.begin({});
+  let firstFileReads=0, switched=false;
+  const rows=await Relocate.scan(h.targets,{...h.deps,check(file,items){
+    if(file==='other.tex')firstFileReads++;
+    if(items[0].id==='64'&&!switched){h.files[file]='later';switched=true}
+    return h.deps.check(file,items);
+  }});
+  assert.equal(switched,true);
+  assert.equal(firstFileReads,1);
+  assert.deepEqual(rows.filter(r=>!r.code).map(r=>r.id),['before','64']);
+  assert.equal(rows[1].code,'original_missing');
+  assert.equal(rows.length,suggestions.length);
+});
+
+test('continuous changes within a batch have bounded retries and do not lose other files',async()=>{
+  const h=setup([item('a','second','other.tex'),item('b','unique'),item('c','gone'),item('d','last','last.tex')]);
+  h.files['last.tex']='last';
+  let calls=0;
+  const rows=await Relocate.scan(h.targets,{...h.deps,check(file,items){
+    if(file!=='main.tex')return h.deps.check(file,items);
+    assert.ok(++calls<=6);
+    h.files[file]='unique '+calls;
+    return h.deps.check(file,items.slice(0,1));
+  }});
+  assert.equal(calls,6);
+  assert.deepEqual(rows.map(r=>r.code),['','source_changed','source_changed','']);
+});
+
+test('unavailable file after a partial result does not retain an early match',async()=>{
+  const h=setup([item('a','unique'),item('b','gone')]);
+  let calls=0;
+  const rows=await Relocate.scan(h.targets,{...h.deps,check:()=>++calls===1?
+    {ok:true,revision:1,codes:['']}:{ok:false,code:'file_not_ready'}});
+  assert.deepEqual(rows.map(r=>r.code),['file_not_ready','file_not_ready']);
+});
+
+test('an empty multi-file scan can restore the starting file without a preview or write',async()=>{
+  const h=setup([item('a','gone','other.tex'),item('b','gone','last.tex')]);
+  h.files['last.tex']='last';
+  const rows=await Relocate.scan(h.targets,h.deps);
+  assert.ok(rows.every(row=>row.code));
+  assert.equal((await h.service.restoreScanFile({projectId:'project'})).ok,true);
+  assert.deepEqual(h.opens,['other.tex','last.tex','main.tex']);
+  assert.equal(h.adapter.path(),'main.tex');
+});
+
+test('restoration respects manual switching, cancellation and project ownership',async()=>{
+  for(const action of ['switch','cancel','project']){
+    const h=setup([item('a','gone','other.tex')]);
+    await Relocate.scan(h.targets,h.deps);
+    if(action==='switch'){h.files['manual.tex']='manual';await h.adapter.open('manual.tex')}
+    if(action==='cancel')h.service.cancel();
+    if(action==='project')h.changeProject();
+    const restored=await h.service.restoreScanFile({projectId:'project'});
+    assert.equal(restored.ok,action!=='project');
+    assert.equal(h.adapter.path(),action==='switch'?'manual.tex':'other.tex');
+  }
+});
+
+test('stop while fetching the first recovered card prevents any new prepare or preview',async()=>{
+  const a=item('a','unique');
+  let stopped=false;
+  const calls=[];
+  await assert.rejects(Runner.run({suggestions:[a]},{
+    relocateFirst:{all:true},decisions:{a:skipped},
+    relocate:()=>[{...a,index:0,code:''}],
+    assertCurrent(){if(stopped)throw Object.assign(new Error('stopped'),{code:'cancelled'})},
+    async itemAt(){await Promise.resolve();stopped=true;return a},
+    call(method){calls.push(method);return {ok:true}},
+    review(){assert.fail('preview after stop')}
+  }),{code:'cancelled'});
+  assert.deepEqual(calls,['cancel']);
+});
+
+test('a manual switch after the scan wins over opening the first recovered preview',async()=>{
+  const a=item('a','second','other.tex'),h=setup([a]);
+  const rows=await Relocate.scan(h.targets,h.deps);
+  assert.equal(rows[0].code,'');
+  await h.adapter.open('main.tex');
+  assert.equal((await h.service.prepare({item:a,projectId:'project'})).code,'file_changed');
+  assert.equal(h.adapter.path(),'main.tex');
+  assert.deepEqual(h.opens,['other.tex','main.tex']);
+});

@@ -10,7 +10,11 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
  const identity=(project,who)=>project+':'+who.tabId+':'+who.clientId;
  function validWho(who){if(!Number.isInteger(who.tabId)||typeof who.clientId!=='string'||!who.clientId)throw new Error('Tab identity required')}
  async function leases(){return (await storage.get('reviewLeases')).reviewLeases||{}}
- async function store(value){await storage.set({reviewLeases:value})}
+ // This serialized worker is the sole writer. Cache only the paging path
+ // so a 10k scan does not add hundreds of storage reads. Renewals and
+ // every operation that saves progress still check session storage.
+ let pageLeases;
+ async function store(value){await storage.set({reviewLeases:value});pageLeases=value}
  function active(rows,project){return Object.values(rows).filter(l=>l.project===project)}
  const conflict=(a,b)=>!a||!b||a===b;
  async function state(project){if(!states.has(project)){const s=await progress.load(project);s.signature ||= s.pack?await progress.fingerprint(s.pack):null;index(s);states.set(project,s)}return states.get(project)}
@@ -21,9 +25,22 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
  async function emit(project,rows,s,updates=[]){await broadcast(Object.values(await subscribers()).filter(p=>p.project===project),{type:'reviewShared',projectId:project,summary:summary(s),updates})}
  function requireLease(rows,project,who,token){const l=rows[identity(project,who)];if(!l||l.token!==token)throw Object.assign(new Error('标签页审阅权限已失效，请重新开始审阅'),{code:'review_lease_lost'});return l}
  function owned(l,file){if(l.file&&l.file!==file)throw new Error('Review file mismatch')}
+ function scopedPack(s,file,retryKey) {
+  if(retryKey)return Skipped.single(s.pack,s.decisions,file,retryKey);
+  if(!file)return s.pack;
+  return {...s.pack,suggestions:s.pack.suggestions.flatMap((i,index)=>i.file===file?[{...i,sourceIndex:index}]:[])};
+ }
  function update(s,changes){for(const change of changes){if(!s.items.has(change.reviewKey))continue;const old=s.decisions[change.reviewKey]?.state;if(['written','rejected'].includes(old))s.confirmed--;if(change.state==='pending')delete s.decisions[change.reviewKey];else s.decisions[change.reviewKey]={state:change.state,code:change.code};if(['written','rejected'].includes(change.state))s.confirmed++}}
  async function handle(project,who,message){validWho(who);return serial(async()=>{
-  const rows=await leases(),id=identity(project,who);
+  const rows=message.type==='items'?(pageLeases??=await leases()):await leases(),id=identity(project,who);
+  if(message.type==='items'){
+   const l=requireLease(rows,project,who,message.lease),s=await state(project);
+   if(!l.ref||message.ref!==l.ref||l.signature!==s.signature)throw new Error('建议会话已更新，请重新载入');
+   // A cold worker has no in-memory catalog. Rebuild this exact queue
+   // from IndexedDB without reacquiring the lease or restarting review.
+   catalog.restore(project,l.ref,id,()=>scopedPack(s,l.file,l.retryKey));
+   return {ok:true,items:catalog.items(project,l.ref,message.index)};
+  }
   if(message.type==='reviewRelease'){if(rows[id]?.token===message.lease){delete rows[id];await store(rows);catalog.release(id)}return {ok:true}}
   if(message.type==='reviewRenew'){
    requireLease(rows,project,who,message.lease);
@@ -77,12 +94,13 @@ function create({progress,catalog,storage,crypto,broadcast=()=>{},now=Date.now})
    if(!s.pack)throw new Error('当前项目没有保存的建议包');
    const file=message.file?Core.normalizePath(message.file):'';
    if(active(rows,project).some(l=>l.tabId!==who.tabId&&conflict(l.file,file)))throw new Error('此文件已在其他标签页审阅；请使用不同文件，或先停止另一页');
-   const pack=message.retryKey?Skipped.single(s.pack,s.decisions,file,message.retryKey):file?{...s.pack,suggestions:s.pack.suggestions.flatMap((i,index)=>i.file===file?[{...i,sourceIndex:index}]:[])}:s.pack;
+   const pack=scopedPack(s,file,message.retryKey);
    if(!pack.suggestions.length)throw new Error('当前文件没有审阅建议，请切换文件或选择全部文件');
    catalog.pin(project,full.ref,id);
    const reviewPack=message.retryKey?catalog.put(project,pack):file?catalog.put(project,pack,s.signature+':'+file):full;catalog.pin(project,reviewPack.ref,id);
    for(const [key,l] of Object.entries(rows))if(l.tabId===who.tabId&&key!==id){delete rows[key];catalog.release(key)}
-   const lease=crypto.randomUUID();rows[id]={project,tabId:who.tabId,clientId:who.clientId,file,token:lease};await store(rows);
+   const lease=crypto.randomUUID();rows[id]={project,tabId:who.tabId,clientId:who.clientId,file,token:lease,
+    ref:reviewPack.ref,signature:s.signature,retryKey:message.retryKey||''};await store(rows);
    const restored=Counts.restore(pack,saved.decisions);
    return {ok:true,...saved,ledgers:file?(saved.ledgers[file]?{[file]:saved.ledgers[file]}:{}):saved.ledgers,pack:full,reviewPack,lease,file,summary:summary(s),initialCounts:restored.counts,decidedIndexes:restored.indexes,decisionIndexes:restored.decisionIndexes};
   }

@@ -102,7 +102,10 @@ function mount() {
     return runtime.message({type:'skippedPage',lease:reviewLease,file,page});
   }
   function feedback(result){
-    if(result?.summary)return t(result.summary);
+    if(result?.recovered){
+      const count=result.recovered.size;
+      return t('已放回待审列表 '+count+' 项，仍跳过 '+(result.total-count)+' 项。未写入正文。');
+    }
     if(!result?.state)return '';
     return t(result.state==='written'?'已写入':result.state==='rejected'?'已拒绝':Core.skipped[result.code]||'已跳过：'+result.code);
   }
@@ -136,7 +139,7 @@ function mount() {
           || event.data.id !== id || event.data.capability !== capability) return;
         cleanup(); resolve(event.data.result);
       };
-      const timer = setTimeout(() => { cleanup(); reject(Object.assign(new Error(t('页面连接超时')), { code: 'bridge_timeout' })); }, ['prepare','checkSkipped'].includes(method) ? 25000 : 8000);
+      const timer = setTimeout(() => { cleanup(); reject(Object.assign(new Error(t('页面连接超时')), { code: 'bridge_timeout' })); }, ['prepare','checkSkipped','restoreScanFile'].includes(method) ? 25000 : 8000);
       function cleanup() { clearTimeout(timer); window.removeEventListener('message', handler); }
       window.addEventListener('message', handler);
       window.postMessage({ channel: 'codex-suggestions:request', id, capability, method, params }, location.origin);
@@ -148,6 +151,8 @@ function mount() {
     const handshake = await initialized;
     if (!handshake.ok) throw new Error('无法连接页面');
     if(persistent&&method!=='cancel')runtime.check();
+    // A stop can arrive during a lease renewal, ping or handshake.
+    if (['begin','prepare','checkSkipped','restoreScanFile','navigation','apply'].includes(method)) assertCurrent();
     const result=await send(method, params);
     if(persistent && sessionActive && result.journal?.length){const saved=await runtime.message({type:'progress',journal:result.journal,lease:reviewLease});if(!saved.ok)throw Object.assign(new Error('保存定位记录失败：'+saved.error),{code:saved.code||'review_lease_lost'});showShared(saved.summary)}
     const updates=(result.journal||[]).flatMap(entry=>entry.decisions||[]);
@@ -426,6 +431,8 @@ function mount() {
   let historyMessages=[],historyFrame=null;
   function renderHistory(){if(historyFrame!==null)return;historyFrame=requestAnimationFrame(()=>{historyFrame=null;$('.history-list').replaceChildren(...historyMessages.map(text=>{const row=document.createElement('div');row.className='history';setUI(row,text);return row}));refreshUI()})}
   async function record(result) {
+    // A match may expire again before the first preview opens.
+    if(result.state==='skipped')revisitResult?.recovered?.delete(result.item.reviewKey);
     if(!persistent)localDecisions[result.item.reviewKey]={state:result.state,code:result.code};
     else if(result.state==='skipped' && !Runner.halt(result.code)){
       skipBuffer.push({reviewKey:result.item.reviewKey,code:result.code});
@@ -448,7 +455,14 @@ function mount() {
     else response=await runtime.message({type:'parse',input});
     if(!response.ok)throw new Error(response.error);return response.pack;
   }
-  async function relocateAll(request,pack) {
+  async function readItems(pack,index) {
+    assertCurrent();
+    const page=await runtime.message({type:'items',lease:reviewLease,ref:pack.ref,index});
+    assertCurrent();
+    if(!page.ok)throw Object.assign(new Error(page.error),{code:page.code});
+    return page.items;
+  }
+  async function relocateAll(request,pack,fromSetup) {
     batch.stop();
     singleReview=true;
     showScreen('review');
@@ -468,11 +482,9 @@ function mount() {
       assertCurrent,
       async itemAt(index,offset){
         if(!persistent)return pack.suggestions[index];
-        if(offset>=start+buffer.length){
+        if(offset<start||offset>=start+buffer.length){
           const indexes=targets.slice(offset,offset+32).map(row=>row.index);
-          const page=await runtime.message({type:'items',ref:pack.ref,index:indexes});
-          if(!page.ok)throw new Error(page.error);
-          buffer=page.items;start=offset;
+          buffer=await readItems(pack,indexes);start=offset;
         }
         return buffer[offset-start];
       },
@@ -480,14 +492,19 @@ function mount() {
       progress:(done,total)=>status('正在重新定位 '+done+' / '+total+' 项')
     });
     assertCurrent();
+    const recovered=new Set(rows.filter(row=>!row.code).map(row=>row.reviewKey));
+    if(fromSetup&&!reviewFile&&!recovered.size){
+      const restored=await call('restoreScanFile',{projectId:owner});
+      assertCurrent();
+      if(!restored.ok)throw new Error(Core.skipped[restored.code]||restored.code);
+    }
     if(persistent)await message('finishRelocation',{results:rows.map(({reviewKey,code})=>({reviewKey,code}))});
     else for(const row of Relocate.validate(localPack,localDecisions,reviewFile,rows)){
       if(row.state==='pending')delete localDecisions[row.reviewKey];
       else localDecisions[row.reviewKey]=row;
     }
     assertCurrent();
-    const recovered=rows.filter(row=>!row.code).length;
-    revisitResult={summary:'已放回待审列表 '+recovered+' 项，仍跳过 '+(rows.length-recovered)+' 项。未写入正文。'};
+    revisitResult={recovered,total:rows.length};
     singleReview=false;
     return rows;
   }
@@ -529,10 +546,10 @@ function mount() {
       decisionUpdates=[];await call('begin', {ledgers:session.ledgers,mode:reviewMode,file:reviewFile});
       let catalogId=crypto.randomUUID();
       let itemBuffer=[],bufferStart=-1;
-      const itemAt=persistent?async index=>{if(index<bufferStart||index>=bufferStart+itemBuffer.length){const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);bufferStart=index;itemBuffer=fetched.items}return itemBuffer[index-bufferStart]}:async index=>pack.suggestions[index];
-      searchIndex=SuggestionSearch.create({total:pack.count??pack.suggestions.length,readPage:persistent?async index=>{const fetched=await runtime.message({type:'items',ref:pack.ref,index});if(!fetched.ok)throw new Error(fetched.error);return fetched.items}:async index=>pack.suggestions.slice(index,index+32)});
+      const itemAt=persistent?async index=>{if(index<bufferStart||index>=bufferStart+itemBuffer.length){itemBuffer=await readItems(pack,index);bufferStart=index}return itemBuffer[index-bufferStart]}:async index=>pack.suggestions[index];
+      searchIndex=SuggestionSearch.create({total:pack.count??pack.suggestions.length,readPage:persistent?index=>readItems(pack,index):async index=>pack.suggestions.slice(index,index+32)});
       const results = await Runner.run(pack, { projectId: owner, assertCurrent, call, unavailable, single, relocateFirst:retry?.all?retry:null,
-        relocate:request=>{catalogId=crypto.randomUUID();return relocateAll(request,pack)},
+        relocate:request=>{catalogId=crypto.randomUUID();return relocateAll(request,pack,request===retry)},
         revisited:result=>{revisitResult=result||{}}, presentation:state=>({mode:batch.active?'setup':reviewMode,...state}), observe:fn=>{reconcileReview=fn;if(fn&&decisionUpdates.length){const updates=decisionUpdates;decisionUpdates=[];fn(updates)}}, review:async(item,prepared,options)=>{
         const approval=batch.decision(options.index,prepared);if(approval)return approval;
         if(skipBuffer.length)await flushSkips();

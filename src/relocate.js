@@ -34,15 +34,22 @@ function validate(pack, decisions, file, results) {
 async function scan(targets, {itemAt, check, assertCurrent, progress}) {
   const results = [];
   const report = () => progress?.(results.length, targets.length);
+  let start = 0, revision, retries = 0;
   report();
-  for (let offset = 0; offset < targets.length;) {
+  batches: for (let offset = 0; offset < targets.length;) {
     assertCurrent();
     const file = targets[offset].file;
+    if (offset !== start && targets[start].file !== file) {
+      start = offset;
+      retries = 0;
+      revision = undefined;
+    }
     const items = [];
     let size = 0;
     while (offset < targets.length && targets[offset].file === file && items.length < 64 && size < 131072) {
       const row = targets[offset++];
       const item = await itemAt(row.index,offset-1);
+      assertCurrent();
       if (!item || item.file !== file || item.reviewKey !== row.reviewKey) throw changed();
       items.push(item);
       size += item.original.length + item.replacement.length + (item.before?.length || 0) + (item.after?.length || 0);
@@ -52,14 +59,25 @@ async function scan(targets, {itemAt, check, assertCurrent, progress}) {
       assertCurrent();
       const response = await check(file,items.slice(done));
       assertCurrent();
-      if (!response.ok) {
-        if (!['file_not_ready','tracking_out_of_sync'].includes(response.code)) throw Object.assign(new Error(response.code), {code:response.code,file});
-        // Do not repeat a file-load timeout for hundreds of suggestions.
+      // A collaborator can edit between any two slices, even in a single
+      // batch. Never combine matches from two versions of one file.
+      const changedSource = response.ok && revision !== undefined && response.revision !== revision;
+      if (changedSource || !response.ok) {
+        const code = changedSource ? 'source_changed' : response.code;
+        if (!['file_not_ready','tracking_out_of_sync','source_changed'].includes(code)) throw Object.assign(new Error(code), {code,file});
+        results.length = start;
+        if (changedSource && ++retries <= 2) {
+          offset = start;
+          revision = undefined;
+          report();
+          continue batches;
+        }
         while (offset < targets.length && targets[offset].file === file) offset++;
-        while (results.length < offset) results.push({...targets[results.length],code:response.code});
+        while (results.length < offset) results.push({...targets[results.length],code});
         report();
         break;
       }
+      revision = response.revision;
       const codes = response.codes;
       if (!Array.isArray(codes) || !codes.length || done + codes.length > items.length) throw changed();
       for (const code of codes) {

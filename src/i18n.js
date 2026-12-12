@@ -4,6 +4,7 @@ const english = {
  '文件未就绪，已手动跳过':'Skipped manually while the file was unavailable',
  'Enter 接受（审阅卡片内）':'Enter to accept in the review card','已返回列表':'Returned to the list',
  '原文已变化，请返回列表重新定位':'The source changed. Return to the list to locate it again.',
+ '扫描期间正文持续变化，请稍后重新定位':'The source kept changing during the scan. Try locating again later.',
  '定位记录与正文不一致，请单独重新定位并重建记录':'Source tracking is out of sync. Locate this item individually to rebuild tracking.',
  '全部重新定位':'Locate all again',
  '全部重新定位会检查当前范围的所有跳过项，匹配成功的回到待审列表，不会自动接受。':'Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.',

@@ -90,13 +90,14 @@ async function run(pack, deps) {
     if(settled.has(index)){index++;continue}
     deps.assertCurrent();
     const item = deps.itemAt ? await deps.itemAt(index) : pack.suggestions[index];
+    deps.assertCurrent();
     if(item.reviewKey)indexes.set(item.reviewKey,index);
     const retained=deps.decisions?.[item.reviewKey];
     if(retained?.state==='unknown')throw Object.assign(new Error('先核对上次未确认的写入'),{code:'write_unconfirmed',results:list()});
     if(retained && ['written','rejected'].includes(retained.state)){save(index,{item,state:'retained',previous:retained.state});await deps.retained?.({item,state:retained.state});if(index%100===0)await new Promise(resolve=>setTimeout(resolve,0));index++;continue}
     let prepared;
     try { prepared = suspended?.index===index?suspended.prepared:await deps.call('prepare', { item, projectId: deps.projectId, presentation:deps.presentation?.({index,total,remaining:total-finished.size,position:Counts.position(index,finished)}) });suspended=null; }
-    catch (error) { if(error.code==='review_lease_lost')throw error;throw Object.assign(new Error('连接中断，没有自动重试'), { code: 'bridge_timeout', results:list() }); }
+    catch (error) { if(['review_lease_lost','cancelled','project_changed'].includes(error.code))throw error;throw Object.assign(new Error('连接中断，没有自动重试'), { code: 'bridge_timeout', results:list() }); }
     deps.assertCurrent();
     if (!prepared.ok) {
       if(unavailable.has(prepared.code)){await recover(item,prepared.code);continue}
@@ -128,6 +129,7 @@ async function run(pack, deps) {
       const {index:target,reviewKey}=decision.revisit;
       if(revisit||deps.single||!Number.isInteger(target)||target<0||target>=total)throw new Error('Invalid revisit target');
       const candidate=deps.itemAt?await deps.itemAt(target):pack.suggestions[target];
+      deps.assertCurrent();
       const saved=results.get(target) || deps.decisions?.[reviewKey];
       if(!reviewKey||candidate.reviewKey!==reviewKey||saved?.state!=='skipped')throw new Error('Invalid skipped suggestion');
       await deps.call('cancel',{});deps.assertCurrent();
@@ -157,7 +159,7 @@ async function run(pack, deps) {
     }
     let applied;
     try { applied = await deps.call('apply', { token: decision.token, projectId: deps.projectId }); }
-    catch (error) { if(error.code==='review_lease_lost')throw error;throw Object.assign(new Error('写入状态未确认，检查当前文件；不要重复接受'), { code: 'write_unconfirmed', results:list() }); }
+    catch (error) { if(['review_lease_lost','cancelled','project_changed'].includes(error.code))throw error;throw Object.assign(new Error('写入状态未确认，检查当前文件；不要重复接受'), { code: 'write_unconfirmed', results:list() }); }
     // A manual file switch can race the acceptance RPC. Nothing was written:
     // wait for another human decision on this item, without prepare/open or
     // recording it as skipped. The previous approval is never replayed.

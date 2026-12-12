@@ -38,3 +38,46 @@ test('extension background pairs, syncs source, receives newer packs and disconn
  const repaired=await send({type:'session'});assert.equal(repaired.ledgers['main.tex'],undefined);assert.equal(repaired.decisions[storedItem.reviewKey].state,'rejected');
  assert.equal((await send({type:'disconnect'})).ok,true);assert.equal((await send({type:'sync'})).disconnected,true);
 });
+
+test('a cold worker restores the leased queue for relocation, navigation and single retry',async()=>{
+ const {IDBFactory}=require('fake-indexeddb');
+ const db=new IDBFactory(),values={};
+ const id='0123456789abcdef01234567',url='https://www.overleaf.com/project/'+id;
+ let listener;
+ const chrome={runtime:{id:'ext',onMessage:{addListener(fn){listener=fn}}},
+  tabs:{onRemoved:{addListener(){}},onUpdated:{addListener(){}},async sendMessage(){}},
+  storage:{session:{async set(v){Object.assign(values,structuredClone(v))},async get(k){return {[k]:structuredClone(values[k])}}}}};
+ const restart=()=>vm.runInNewContext(fs.readFileSync(require.resolve('../src/background.js'),'utf8'),
+   {chrome,require:name=>require('../src/'+name.slice(2)),indexedDB:db,crypto:webcrypto});
+ const send=(message,tab=1)=>new Promise(resolve=>listener({...message,clientId:'client'+tab},{id:'ext',url,tab:{id:tab}},resolve));
+ const pack={format:'codex-overleaf-suggestions',version:1,projectId:id,suggestions:['a.tex','b.tex','a.tex'].map((file,i)=>
+   ({id:String(i),file,original:'old'+i,replacement:'new'+i}))};
+ restart();
+ const a=await send({type:'session',acquire:true,pack,file:'a.tex'});
+ const b=await send({type:'session',acquire:true,pack,file:'b.tex'},2);
+ const read=(s,index,tab=1)=>send({type:'items',ref:s.reviewPack.ref,lease:s.lease,index},tab);
+ const key=(await read(a,1)).items[0].reviewKey;
+ await send({type:'saveSkips',lease:a.lease,skips:[{reviewKey:key,code:'original_missing'}]});
+ const {signature}=await send({type:'skippedPage',lease:a.lease});
+ const plan=await send({type:'relocationPlan',lease:a.lease,signature,file:'a.tex'});
+ restart();
+ assert.equal((await read(a,0,2)).ok,false);
+ assert.equal((await send({type:'items',ref:b.reviewPack.ref,lease:a.lease,index:0})).ok,false);
+ assert.equal((await read(a,plan.targets.map(row=>row.index))).items[0].sourceIndex,2);
+ assert.deepEqual((await read(a,0)).items.map(row=>row.id),['0','2']);
+ assert.deepEqual((await read(b,0,2)).items.map(row=>row.id),['1']);
+ await send({type:'reviewRelease',lease:a.lease});
+ assert.equal((await read(a,0)).ok,false);
+ const retry=await send({type:'session',acquire:true,file:'a.tex',signature,retryKey:key});
+ restart();
+ assert.deepEqual((await read(retry,0)).items.map(row=>row.id),['2']);
+ await send({type:'reviewRelease',lease:retry.lease});
+ await send({type:'reviewRelease',lease:b.lease},2);
+ const all=await send({type:'session',acquire:true,file:'',signature,relocateAll:true});
+ restart();
+ assert.deepEqual((await read(all,[2,1,0])).items.map(row=>row.id),['2','1','0']);
+ const result=await send({type:'finishRelocation',lease:all.lease,file:'',signature,results:[{reviewKey:key,code:''}]});
+ assert.equal(result.ok,true);
+ restart();
+ assert.equal((await send({type:'skippedPage',lease:all.lease})).total,0);
+});

@@ -9,6 +9,11 @@ function create(crypto){const packs=new Map(),uploads=new Map();
   return{ref,count:pack.suggestions.length,projectId:pack.projectId};
  }
  function pin(project,ref,client){get(project,ref);if(!pins.has(ref))pins.set(ref,new Set());pins.get(ref).add(client)}
+ // Only restore descriptors obtained from a validated session lease.
+ function restore(project,ref,client,load) {
+  if(!packs.has(ref))packs.set(ref,{project,pack:load()});
+  pin(project,ref,client);
+ }
  function release(client){for(const [id,owners] of pins){owners.delete(client);if(!owners.size)pins.delete(id)}for(const project of new Set([...packs.values()].map(p=>p.project)))prune(project)}
  function get(project,ref){const entry=packs.get(ref);if(!entry||entry.project!==project)throw new Error('建议会话已更新，请重新载入');return entry.pack}
  function parse(project,input){return put(project,Core.parsePack(input))}
@@ -29,6 +34,6 @@ function create(crypto){const packs=new Map(),uploads=new Map();
   const page=sparse?index.map(i=>pack.suggestions[i]):pack.suggestions.slice(index,index+32);
   for(const item of page){const size=JSON.stringify(item).length;if(values.length&&bytes+size>131072)break;values.push(item);bytes+=size}return values;
  }
- return{put,get,parse,chunk,items,pin,release};
+ return{put,get,parse,chunk,items,pin,release,restore};
 }
 module.exports={create};

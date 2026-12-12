@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        source_changed: "\u626B\u63CF\u671F\u95F4\u6B63\u6587\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u5B9A\u4F4D",
         tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
@@ -265,6 +266,7 @@
             }
             deps.assertCurrent();
             const item = deps.itemAt ? await deps.itemAt(index) : pack.suggestions[index];
+            deps.assertCurrent();
             if (item.reviewKey) indexes.set(item.reviewKey, index);
             const retained = deps.decisions?.[item.reviewKey];
             if (retained?.state === "unknown") throw Object.assign(new Error("\u5148\u6838\u5BF9\u4E0A\u6B21\u672A\u786E\u8BA4\u7684\u5199\u5165"), { code: "write_unconfirmed", results: list() });
@@ -280,7 +282,7 @@
               prepared = suspended?.index === index ? suspended.prepared : await deps.call("prepare", { item, projectId: deps.projectId, presentation: deps.presentation?.({ index, total, remaining: total - finished.size, position: Counts.position(index, finished) }) });
               suspended = null;
             } catch (error) {
-              if (error.code === "review_lease_lost") throw error;
+              if (["review_lease_lost", "cancelled", "project_changed"].includes(error.code)) throw error;
               throw Object.assign(new Error("\u8FDE\u63A5\u4E2D\u65AD\uFF0C\u6CA1\u6709\u81EA\u52A8\u91CD\u8BD5"), { code: "bridge_timeout", results: list() });
             }
             deps.assertCurrent();
@@ -323,6 +325,7 @@
               const { index: target, reviewKey } = decision.revisit;
               if (revisit || deps.single || !Number.isInteger(target) || target < 0 || target >= total) throw new Error("Invalid revisit target");
               const candidate = deps.itemAt ? await deps.itemAt(target) : pack.suggestions[target];
+              deps.assertCurrent();
               const saved = results.get(target) || deps.decisions?.[reviewKey];
               if (!reviewKey || candidate.reviewKey !== reviewKey || saved?.state !== "skipped") throw new Error("Invalid skipped suggestion");
               await deps.call("cancel", {});
@@ -376,7 +379,7 @@
             try {
               applied = await deps.call("apply", { token: decision.token, projectId: deps.projectId });
             } catch (error) {
-              if (error.code === "review_lease_lost") throw error;
+              if (["review_lease_lost", "cancelled", "project_changed"].includes(error.code)) throw error;
               throw Object.assign(new Error("\u5199\u5165\u72B6\u6001\u672A\u786E\u8BA4\uFF0C\u68C0\u67E5\u5F53\u524D\u6587\u4EF6\uFF1B\u4E0D\u8981\u91CD\u590D\u63A5\u53D7"), { code: "write_unconfirmed", results: list() });
             }
             if (applied.suspended === true && applied.changedDocument === false) {
@@ -571,6 +574,7 @@
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
         "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u626B\u63CF\u671F\u95F4\u6B63\u6587\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u5B9A\u4F4D": "The source kept changing during the scan. Try locating again later.",
         "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55": "Source tracking is out of sync. Locate this item individually to rebuild tracking.",
         "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D": "Locate all again",
         "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D\u4F1A\u68C0\u67E5\u5F53\u524D\u8303\u56F4\u7684\u6240\u6709\u8DF3\u8FC7\u9879\uFF0C\u5339\u914D\u6210\u529F\u7684\u56DE\u5230\u5F85\u5BA1\u5217\u8868\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63A5\u53D7\u3002": "Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.",
@@ -1153,15 +1157,22 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       async function scan(targets2, { itemAt, check, assertCurrent, progress }) {
         const results = [];
         const report = () => progress?.(results.length, targets2.length);
+        let start = 0, revision, retries = 0;
         report();
-        for (let offset = 0; offset < targets2.length; ) {
+        batches: for (let offset = 0; offset < targets2.length; ) {
           assertCurrent();
           const file = targets2[offset].file;
+          if (offset !== start && targets2[start].file !== file) {
+            start = offset;
+            retries = 0;
+            revision = void 0;
+          }
           const items = [];
           let size = 0;
           while (offset < targets2.length && targets2[offset].file === file && items.length < 64 && size < 131072) {
             const row = targets2[offset++];
             const item = await itemAt(row.index, offset - 1);
+            assertCurrent();
             if (!item || item.file !== file || item.reviewKey !== row.reviewKey) throw changed();
             items.push(item);
             size += item.original.length + item.replacement.length + (item.before?.length || 0) + (item.after?.length || 0);
@@ -1171,13 +1182,23 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
             assertCurrent();
             const response = await check(file, items.slice(done));
             assertCurrent();
-            if (!response.ok) {
-              if (!["file_not_ready", "tracking_out_of_sync"].includes(response.code)) throw Object.assign(new Error(response.code), { code: response.code, file });
+            const changedSource = response.ok && revision !== void 0 && response.revision !== revision;
+            if (changedSource || !response.ok) {
+              const code = changedSource ? "source_changed" : response.code;
+              if (!["file_not_ready", "tracking_out_of_sync", "source_changed"].includes(code)) throw Object.assign(new Error(code), { code, file });
+              results.length = start;
+              if (changedSource && ++retries <= 2) {
+                offset = start;
+                revision = void 0;
+                report();
+                continue batches;
+              }
               while (offset < targets2.length && targets2[offset].file === file) offset++;
-              while (results.length < offset) results.push({ ...targets2[results.length], code: response.code });
+              while (results.length < offset) results.push({ ...targets2[results.length], code });
               report();
               break;
             }
+            revision = response.revision;
             const codes = response.codes;
             if (!Array.isArray(codes) || !codes.length || done + codes.length > items.length) throw changed();
             for (const code of codes) {
@@ -1461,7 +1482,10 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       return runtime.message({ type: "skippedPage", lease: reviewLease, file, page });
     }
     function feedback(result) {
-      if (result?.summary) return t(result.summary);
+      if (result?.recovered) {
+        const count = result.recovered.size;
+        return t("\u5DF2\u653E\u56DE\u5F85\u5BA1\u5217\u8868 " + count + " \u9879\uFF0C\u4ECD\u8DF3\u8FC7 " + (result.total - count) + " \u9879\u3002\u672A\u5199\u5165\u6B63\u6587\u3002");
+      }
       if (!result?.state) return "";
       return t(result.state === "written" ? "\u5DF2\u5199\u5165" : result.state === "rejected" ? "\u5DF2\u62D2\u7EDD" : Core.skipped[result.code] || "\u5DF2\u8DF3\u8FC7\uFF1A" + result.code);
     }
@@ -1510,7 +1534,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         const timer = setTimeout(() => {
           cleanup();
           reject(Object.assign(new Error(t("\u9875\u9762\u8FDE\u63A5\u8D85\u65F6")), { code: "bridge_timeout" }));
-        }, ["prepare", "checkSkipped"].includes(method) ? 25e3 : 8e3);
+        }, ["prepare", "checkSkipped", "restoreScanFile"].includes(method) ? 25e3 : 8e3);
         function cleanup() {
           clearTimeout(timer);
           window.removeEventListener("message", handler);
@@ -1536,6 +1560,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       const handshake = await initialized;
       if (!handshake.ok) throw new Error("\u65E0\u6CD5\u8FDE\u63A5\u9875\u9762");
       if (persistent && method !== "cancel") runtime.check();
+      if (["begin", "prepare", "checkSkipped", "restoreScanFile", "navigation", "apply"].includes(method)) assertCurrent();
       const result = await send(method, params);
       if (persistent && sessionActive && result.journal?.length) {
         const saved = await runtime.message({ type: "progress", journal: result.journal, lease: reviewLease });
@@ -2074,6 +2099,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       });
     }
     async function record(result) {
+      if (result.state === "skipped") revisitResult?.recovered?.delete(result.item.reviewKey);
       if (!persistent) localDecisions[result.item.reviewKey] = { state: result.state, code: result.code };
       else if (result.state === "skipped" && !Runner.halt(result.code)) {
         skipBuffer.push({ reviewKey: result.item.reviewKey, code: result.code });
@@ -2110,7 +2136,14 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       if (!response.ok) throw new Error(response.error);
       return response.pack;
     }
-    async function relocateAll(request, pack) {
+    async function readItems(pack, index) {
+      assertCurrent();
+      const page = await runtime.message({ type: "items", lease: reviewLease, ref: pack.ref, index });
+      assertCurrent();
+      if (!page.ok) throw Object.assign(new Error(page.error), { code: page.code });
+      return page.items;
+    }
+    async function relocateAll(request, pack, fromSetup) {
       batch.stop();
       singleReview = true;
       showScreen("review");
@@ -2129,11 +2162,9 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         assertCurrent,
         async itemAt(index, offset) {
           if (!persistent) return pack.suggestions[index];
-          if (offset >= start2 + buffer.length) {
+          if (offset < start2 || offset >= start2 + buffer.length) {
             const indexes = targets.slice(offset, offset + 32).map((row) => row.index);
-            const page = await runtime.message({ type: "items", ref: pack.ref, index: indexes });
-            if (!page.ok) throw new Error(page.error);
-            buffer = page.items;
+            buffer = await readItems(pack, indexes);
             start2 = offset;
           }
           return buffer[offset - start2];
@@ -2142,14 +2173,19 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         progress: (done, total) => status("\u6B63\u5728\u91CD\u65B0\u5B9A\u4F4D " + done + " / " + total + " \u9879")
       });
       assertCurrent();
+      const recovered = new Set(rows.filter((row) => !row.code).map((row) => row.reviewKey));
+      if (fromSetup && !reviewFile && !recovered.size) {
+        const restored = await call("restoreScanFile", { projectId: owner });
+        assertCurrent();
+        if (!restored.ok) throw new Error(Core.skipped[restored.code] || restored.code);
+      }
       if (persistent) await message("finishRelocation", { results: rows.map(({ reviewKey, code }) => ({ reviewKey, code })) });
       else for (const row of Relocate.validate(localPack, localDecisions, reviewFile, rows)) {
         if (row.state === "pending") delete localDecisions[row.reviewKey];
         else localDecisions[row.reviewKey] = row;
       }
       assertCurrent();
-      const recovered = rows.filter((row) => !row.code).length;
-      revisitResult = { summary: "\u5DF2\u653E\u56DE\u5F85\u5BA1\u5217\u8868 " + recovered + " \u9879\uFF0C\u4ECD\u8DF3\u8FC7 " + (rows.length - recovered) + " \u9879\u3002\u672A\u5199\u5165\u6B63\u6587\u3002" };
+      revisitResult = { recovered, total: rows.length };
       singleReview = false;
       return rows;
     }
@@ -2240,18 +2276,12 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         let itemBuffer = [], bufferStart = -1;
         const itemAt = persistent ? async (index) => {
           if (index < bufferStart || index >= bufferStart + itemBuffer.length) {
-            const fetched = await runtime.message({ type: "items", ref: pack.ref, index });
-            if (!fetched.ok) throw new Error(fetched.error);
+            itemBuffer = await readItems(pack, index);
             bufferStart = index;
-            itemBuffer = fetched.items;
           }
           return itemBuffer[index - bufferStart];
         } : async (index) => pack.suggestions[index];
-        searchIndex = SuggestionSearch.create({ total: pack.count ?? pack.suggestions.length, readPage: persistent ? async (index) => {
-          const fetched = await runtime.message({ type: "items", ref: pack.ref, index });
-          if (!fetched.ok) throw new Error(fetched.error);
-          return fetched.items;
-        } : async (index) => pack.suggestions.slice(index, index + 32) });
+        searchIndex = SuggestionSearch.create({ total: pack.count ?? pack.suggestions.length, readPage: persistent ? (index) => readItems(pack, index) : async (index) => pack.suggestions.slice(index, index + 32) });
         const results = await Runner.run(pack, {
           projectId: owner,
           assertCurrent,
@@ -2261,7 +2291,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
           relocateFirst: retry?.all ? retry : null,
           relocate: (request) => {
             catalogId = crypto.randomUUID();
-            return relocateAll(request, pack);
+            return relocateAll(request, pack, request === retry);
           },
           revisited: (result) => {
             revisitResult = result || {};

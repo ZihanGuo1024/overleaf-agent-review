@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        source_changed: "\u626B\u63CF\u671F\u95F4\u6B63\u6587\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u5B9A\u4F4D",
         tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
@@ -2263,6 +2264,10 @@
           if (!pins.has(ref)) pins.set(ref, /* @__PURE__ */ new Set());
           pins.get(ref).add(client);
         }
+        function restore(project, ref, client, load) {
+          if (!packs.has(ref)) packs.set(ref, { project, pack: load() });
+          pin(project, ref, client);
+        }
         function release(client) {
           for (const [id, owners] of pins) {
             owners.delete(client);
@@ -2315,7 +2320,7 @@
           }
           return values;
         }
-        return { put, get, parse, chunk, items, pin, release };
+        return { put, get, parse, chunk, items, pin, release, restore };
       }
       module.exports = { create };
     }
@@ -2403,15 +2408,22 @@
       async function scan(targets2, { itemAt, check, assertCurrent, progress: progress2 }) {
         const results = [];
         const report = () => progress2?.(results.length, targets2.length);
+        let start = 0, revision, retries = 0;
         report();
-        for (let offset = 0; offset < targets2.length; ) {
+        batches: for (let offset = 0; offset < targets2.length; ) {
           assertCurrent();
           const file = targets2[offset].file;
+          if (offset !== start && targets2[start].file !== file) {
+            start = offset;
+            retries = 0;
+            revision = void 0;
+          }
           const items = [];
           let size = 0;
           while (offset < targets2.length && targets2[offset].file === file && items.length < 64 && size < 131072) {
             const row = targets2[offset++];
             const item = await itemAt(row.index, offset - 1);
+            assertCurrent();
             if (!item || item.file !== file || item.reviewKey !== row.reviewKey) throw changed();
             items.push(item);
             size += item.original.length + item.replacement.length + (item.before?.length || 0) + (item.after?.length || 0);
@@ -2421,13 +2433,23 @@
             assertCurrent();
             const response = await check(file, items.slice(done));
             assertCurrent();
-            if (!response.ok) {
-              if (!["file_not_ready", "tracking_out_of_sync"].includes(response.code)) throw Object.assign(new Error(response.code), { code: response.code, file });
+            const changedSource = response.ok && revision !== void 0 && response.revision !== revision;
+            if (changedSource || !response.ok) {
+              const code = changedSource ? "source_changed" : response.code;
+              if (!["file_not_ready", "tracking_out_of_sync", "source_changed"].includes(code)) throw Object.assign(new Error(code), { code, file });
+              results.length = start;
+              if (changedSource && ++retries <= 2) {
+                offset = start;
+                revision = void 0;
+                report();
+                continue batches;
+              }
               while (offset < targets2.length && targets2[offset].file === file) offset++;
-              while (results.length < offset) results.push({ ...targets2[results.length], code: response.code });
+              while (results.length < offset) results.push({ ...targets2[results.length], code });
               report();
               break;
             }
+            revision = response.revision;
             const codes = response.codes;
             if (!Array.isArray(codes) || !codes.length || done + codes.length > items.length) throw changed();
             for (const code of codes) {
@@ -2501,8 +2523,10 @@
         async function leases() {
           return (await storage.get("reviewLeases")).reviewLeases || {};
         }
+        let pageLeases;
         async function store(value) {
           await storage.set({ reviewLeases: value });
+          pageLeases = value;
         }
         function active(rows, project) {
           return Object.values(rows).filter((l) => l.project === project);
@@ -2543,6 +2567,11 @@
         function owned(l, file) {
           if (l.file && l.file !== file) throw new Error("Review file mismatch");
         }
+        function scopedPack(s, file, retryKey) {
+          if (retryKey) return Skipped.single(s.pack, s.decisions, file, retryKey);
+          if (!file) return s.pack;
+          return { ...s.pack, suggestions: s.pack.suggestions.flatMap((i, index2) => i.file === file ? [{ ...i, sourceIndex: index2 }] : []) };
+        }
         function update(s, changes) {
           for (const change of changes) {
             if (!s.items.has(change.reviewKey)) continue;
@@ -2556,7 +2585,13 @@
         async function handle(project, who, message) {
           validWho(who);
           return serial(async () => {
-            const rows = await leases(), id = identity(project, who);
+            const rows = message.type === "items" ? pageLeases ??= await leases() : await leases(), id = identity(project, who);
+            if (message.type === "items") {
+              const l = requireLease(rows, project, who, message.lease), s = await state(project);
+              if (!l.ref || message.ref !== l.ref || l.signature !== s.signature) throw new Error("\u5EFA\u8BAE\u4F1A\u8BDD\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u8F7D\u5165");
+              catalog2.restore(project, l.ref, id, () => scopedPack(s, l.file, l.retryKey));
+              return { ok: true, items: catalog2.items(project, l.ref, message.index) };
+            }
             if (message.type === "reviewRelease") {
               if (rows[id]?.token === message.lease) {
                 delete rows[id];
@@ -2624,7 +2659,7 @@
               if (!s.pack) throw new Error("\u5F53\u524D\u9879\u76EE\u6CA1\u6709\u4FDD\u5B58\u7684\u5EFA\u8BAE\u5305");
               const file = message.file ? Core2.normalizePath(message.file) : "";
               if (active(rows, project).some((l) => l.tabId !== who.tabId && conflict(l.file, file))) throw new Error("\u6B64\u6587\u4EF6\u5DF2\u5728\u5176\u4ED6\u6807\u7B7E\u9875\u5BA1\u9605\uFF1B\u8BF7\u4F7F\u7528\u4E0D\u540C\u6587\u4EF6\uFF0C\u6216\u5148\u505C\u6B62\u53E6\u4E00\u9875");
-              const pack = message.retryKey ? Skipped.single(s.pack, s.decisions, file, message.retryKey) : file ? { ...s.pack, suggestions: s.pack.suggestions.flatMap((i, index2) => i.file === file ? [{ ...i, sourceIndex: index2 }] : []) } : s.pack;
+              const pack = scopedPack(s, file, message.retryKey);
               if (!pack.suggestions.length) throw new Error("\u5F53\u524D\u6587\u4EF6\u6CA1\u6709\u5BA1\u9605\u5EFA\u8BAE\uFF0C\u8BF7\u5207\u6362\u6587\u4EF6\u6216\u9009\u62E9\u5168\u90E8\u6587\u4EF6");
               catalog2.pin(project, full.ref, id);
               const reviewPack = message.retryKey ? catalog2.put(project, pack) : file ? catalog2.put(project, pack, s.signature + ":" + file) : full;
@@ -2634,7 +2669,16 @@
                 catalog2.release(key);
               }
               const lease = crypto2.randomUUID();
-              rows[id] = { project, tabId: who.tabId, clientId: who.clientId, file, token: lease };
+              rows[id] = {
+                project,
+                tabId: who.tabId,
+                clientId: who.clientId,
+                file,
+                token: lease,
+                ref: reviewPack.ref,
+                signature: s.signature,
+                retryKey: message.retryKey || ""
+              };
               await store(rows);
               const restored = Counts.restore(pack, saved.decisions);
               return { ok: true, ...saved, ledgers: file ? saved.ledgers[file] ? { [file]: saved.ledgers[file] } : {} : saved.ledgers, pack: full, reviewPack, lease, file, summary: summary(s), initialCounts: restored.counts, decidedIndexes: restored.indexes, decisionIndexes: restored.decisionIndexes };
@@ -2722,8 +2766,8 @@
       if (message.type === "ping") return { ok: true };
       if (message.type === "parse") return { ok: true, pack: catalog.parse(projectId, message.input) };
       if (message.type === "parseChunk") return { ok: true, pack: catalog.chunk(projectId, message) };
-      if (message.type === "items") return { ok: true, items: catalog.items(projectId, message.ref, message.index) };
-      if (["session", "progress", "skippedPage", "saveSkips", "relocationPlan", "finishRelocation", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
+      if (message.type === "items" && !message.lease) return { ok: true, items: catalog.items(projectId, message.ref, message.index) };
+      if (["items", "session", "progress", "skippedPage", "saveSkips", "relocationPlan", "finishRelocation", "reviewRenew", "reviewRelease", "clearTracking", "clearProgress"].includes(message.type)) {
         if (message.type === "clearTracking" && message.projectId !== projectId) throw new Error("Project mismatch");
         return review.handle(projectId, { tabId: sender.tab?.id, clientId: message.clientId }, message);
       }

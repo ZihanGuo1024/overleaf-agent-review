@@ -102,6 +102,7 @@
         return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
       }
       var skipped = {
+        source_changed: "\u626B\u63CF\u671F\u95F4\u6B63\u6587\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u5B9A\u4F4D",
         tracking_out_of_sync: "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55",
         manual_skip: "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7",
         position_mismatch: "\u5B9A\u4F4D\u540E\u7684\u5B57\u7B26\u4E0E\u539F\u6587\u4E0D\u4E00\u81F4\uFF0C\u8DF3\u8FC7",
@@ -2268,6 +2269,7 @@
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
         "\u539F\u6587\u5DF2\u53D8\u5316\uFF0C\u8BF7\u8FD4\u56DE\u5217\u8868\u91CD\u65B0\u5B9A\u4F4D": "The source changed. Return to the list to locate it again.",
+        "\u626B\u63CF\u671F\u95F4\u6B63\u6587\u6301\u7EED\u53D8\u5316\uFF0C\u8BF7\u7A0D\u540E\u91CD\u65B0\u5B9A\u4F4D": "The source kept changing during the scan. Try locating again later.",
         "\u5B9A\u4F4D\u8BB0\u5F55\u4E0E\u6B63\u6587\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u5355\u72EC\u91CD\u65B0\u5B9A\u4F4D\u5E76\u91CD\u5EFA\u8BB0\u5F55": "Source tracking is out of sync. Locate this item individually to rebuild tracking.",
         "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D": "Locate all again",
         "\u5168\u90E8\u91CD\u65B0\u5B9A\u4F4D\u4F1A\u68C0\u67E5\u5F53\u524D\u8303\u56F4\u7684\u6240\u6709\u8DF3\u8FC7\u9879\uFF0C\u5339\u914D\u6210\u529F\u7684\u56DE\u5230\u5F85\u5BA1\u5217\u8868\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u63A5\u53D7\u3002": "Check all skipped suggestions in this scope. Matches return to the queue for your review. Nothing is accepted automatically.",
@@ -2583,6 +2585,7 @@
       var Navigation = require_navigation();
       var { characterEdits } = require_characterEdits();
       function create({ adapter: adapter2, preview: preview2, crypto }) {
+        let scanOrigin = null, scanDestination = "", revision = 0;
         let probe = null, pending = null, generation = 0, scan = null, language = "zh-CN", presentation = { mode: "compact" }, reviewFile = "";
         const receipts = /* @__PURE__ */ new Map(), ledgers = /* @__PURE__ */ new Map();
         let journals = [];
@@ -2655,6 +2658,8 @@
         }
         function cancel() {
           generation++;
+          scanOrigin = null;
+          scanDestination = "";
           if (pending) preview2.clear({ token: pending.token });
           pending = null;
           scan = null;
@@ -2718,17 +2723,23 @@
           if (!current(projectId)) return failure("project_changed");
           if (reviewFile && reviewFile !== file) return failure("review_file_mismatch");
           if (!Array.isArray(items) || !items.length || items.length > 64 || items.some((item) => Core.normalizePath(item.file) !== file)) return failure("invalid_batch");
-          const ready = adapter2.path() === file && adapter2.view() || await adapter2.open(file, projectId, () => attempt === generation);
+          const before = adapter2.path();
+          if (scanOrigin === null) scanOrigin = before || "";
+          if (scanDestination && before !== scanDestination) return failure("file_changed");
+          const ready = before === file && adapter2.view() || await adapter2.open(file, projectId, () => attempt === generation);
           if (attempt !== generation) return failure("cancelled");
           if (!current(projectId)) return failure("project_changed");
-          const view = ready && adapter2.path() === file && adapter2.view();
+          const after = adapter2.path();
+          if (after && after !== before && after !== file) return failure("file_changed");
+          scanDestination = after;
+          const view = ready && after === file && adapter2.view();
           if (!view) return failure("file_not_ready");
           const text = textOf(view);
-          if (!probe || probe.file !== file || probe.text !== text || probe.doc !== view.state.doc) {
+          if (!probe || probe.file !== file || probe.text !== text) {
             const saved = ledgers.get(key(projectId, file));
             const ledger = saved && { base: saved.base, current: saved.current, edits: [...saved.edits], history: [...saved.history || []], version: 0 };
             if (ledger && !Rebase.sync(ledger, text).ok) return failure("tracking_out_of_sync");
-            probe = { file, text, doc: view.state.doc, ledger };
+            probe = { file, text, ledger, revision: ++revision };
           }
           const codes = [], started = performance.now();
           for (const raw of items) {
@@ -2740,11 +2751,21 @@
             }
             if (performance.now() - started >= 8) break;
           }
-          return { ok: true, codes };
+          return { ok: true, codes, revision: probe.revision };
+        }
+        async function restoreScanFile({ projectId }) {
+          const attempt = generation;
+          if (!current(projectId)) return failure("project_changed");
+          if (reviewFile || !scanOrigin || !scanDestination || scanDestination === scanOrigin || adapter2.path() !== scanDestination) return { ok: true };
+          const ready = await adapter2.open(scanOrigin, projectId, () => attempt === generation);
+          if (attempt !== generation) return failure("cancelled");
+          if (!current(projectId)) return failure("project_changed");
+          return ready && adapter2.path() === scanOrigin ? { ok: true } : failure("file_not_ready");
         }
         async function prepare(params) {
           const item = Core.normalizeItem(params.item), owner = params.projectId;
           if (reviewFile && item.file !== reviewFile) return failure("review_file_mismatch");
+          if (scanDestination && adapter2.path() !== scanDestination) return failure("file_changed");
           if (params.presentation) presentation = { ...presentation, ...params.presentation };
           cancel();
           const attempt = generation;
@@ -2888,7 +2909,7 @@
           if (pending?.inline) preview2.labels({ labels: previewLabels(pending.item, pending.line) });
           return { ok: true };
         }
-        return { prepare, checkSkipped, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
+        return { prepare, checkSkipped, restoreScanFile, status, apply, cancel, begin, snapshot, navigation, setLanguage, setPresentation };
       }
       module.exports = { create };
     }
@@ -5448,7 +5469,7 @@
       if (message.method === "snapshot") return service.snapshot();
       if (message.method === "cancel") return service.cancel();
       if (message.method === "project") return { ok: true, projectId: adapter.projectId(), file: adapter.path() };
-      if (!["prepare", "status", "apply", "navigation", "checkSkipped"].includes(message.method)) return { ok: false, code: "unknown_method" };
+      if (!["prepare", "status", "apply", "navigation", "checkSkipped", "restoreScanFile"].includes(message.method)) return { ok: false, code: "unknown_method" };
       if (!message.params?.projectId || adapter.projectId() !== message.params.projectId) return { ok: false, code: "project_changed" };
       return service[message.method](message.params);
     }).catch((error) => ({ ok: false, code: "bridge_failed", error: error.message }));

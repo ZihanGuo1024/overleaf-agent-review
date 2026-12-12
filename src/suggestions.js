@@ -94,6 +94,7 @@ function locate(source, rawItem) {
   return { ok: true, patch: { from, to, expected: source.slice(from, to), insert: next }, line: upper(indexed.lines, offset) };
 }
 const skipped = {
+  source_changed: '扫描期间正文持续变化，请稍后重新定位',
   tracking_out_of_sync: '定位记录与正文不一致，请单独重新定位并重建记录',
   manual_skip: '文件未就绪，已手动跳过',
   position_mismatch: '定位后的字符与原文不一致，跳过',
