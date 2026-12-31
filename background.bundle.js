@@ -2372,7 +2372,27 @@
         }
         return { ...pack, suggestions: [{ ...item, sourceIndex }] };
       }
-      module.exports = { page, single };
+      var upgrade = "\u6269\u5C55\u540E\u53F0\u4E0D\u652F\u6301\u6B64\u64CD\u4F5C\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u6269\u5C55\u5E76\u5237\u65B0 Overleaf\uFF0C\u518D\u6062\u590D\u4E0A\u6B21\u5BA1\u9605";
+      function unsupported(reply) {
+        return reply?.ok === false && (reply.code === "unsupported_operation" || reply.error === "Unknown bridge operation" || reply.error === "Unknown review operation" || reply.disconnected === true);
+      }
+      async function saveBatch(send, lease, skips) {
+        const result = await send({ type: "saveSkips", lease, skips });
+        if (!unsupported(result)) return result;
+        if (!lease) return { ok: false, error: upgrade };
+        const owner = await send({ type: "reviewRenew", lease });
+        if (!owner.ok) return unsupported(owner) ? { ok: false, error: upgrade } : owner;
+        const saved = await send({ type: "session" });
+        if (!saved.ok || !saved.decisions) return { ok: false, error: upgrade };
+        for (const { reviewKey, code } of skips) {
+          const previous = saved.decisions[reviewKey];
+          if (previous && previous.state !== "skipped") continue;
+          const reply = await send({ type: "progress", lease, decision: { reviewKey, code, state: "skipped" } });
+          if (!reply.ok) return unsupported(reply) ? { ok: false, error: upgrade } : reply;
+        }
+        return { ok: true };
+      }
+      module.exports = { page, single, saveBatch, unsupported, upgrade };
     }
   });
 
@@ -2781,9 +2801,9 @@
         await chrome.storage.local.set({ [name]: message.token });
         return { ok: true };
       }
-      const token = (await chrome.storage.local.get(name))[name];
-      if (!token) return { ok: false, disconnected: true };
       if (message.type === "sync") {
+        const token = (await chrome.storage.local.get(name))[name];
+        if (!token) return { ok: false, disconnected: true };
         const data = await request("sync", projectId, token, { snapshot: message.snapshot, requestId: message.requestId, results: message.results });
         if (data.revision !== message.revision) {
           const next = await request("pack", projectId, token);
@@ -2791,7 +2811,7 @@
         }
         return { ok: true, ...data };
       }
-      throw new Error("Unknown bridge operation");
+      return { ok: false, code: "unsupported_operation", error: "Unsupported extension operation" };
     })().then(reply, (error) => reply({ ok: false, error: error.message, code: error.code }));
     return true;
   });

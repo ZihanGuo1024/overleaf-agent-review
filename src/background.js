@@ -26,13 +26,13 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
    if(!/^[a-f\d]{64}$/i.test(message.token||''))throw new Error('配对令牌格式不正确');
    await request('state',projectId,message.token);await chrome.storage.local.set({[name]:message.token});return{ok:true};
   }
-  const token=(await chrome.storage.local.get(name))[name];if(!token)return{ok:false,disconnected:true};
   if(message.type==='sync'){
+   const token=(await chrome.storage.local.get(name))[name];if(!token)return{ok:false,disconnected:true};
    const data=await request('sync',projectId,token,{snapshot:message.snapshot,requestId:message.requestId,results:message.results});
    if(data.revision!==message.revision){const next=await request('pack',projectId,token);return{...data,ok:true,...next,pack:next.pack?catalog.parse(projectId,next.pack):null}}
    return {ok:true,...data};
   }
-  throw new Error('Unknown bridge operation');
+  return {ok:false,code:'unsupported_operation',error:'Unsupported extension operation'};
  })().then(reply,error=>reply({ok:false,error:error.message,code:error.code}));return true;
 });
 async function request(endpoint,projectId,token,body){

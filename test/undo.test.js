@@ -101,3 +101,84 @@ test('undo among 10,000 accepted edits retains all other anchors without repeate
  assert.equal(result.ok,true);assert.equal(ledger.edits.length,9999);assert.equal(Rebase.render(base,ledger.edits),text);assert.deepEqual(result.decisions,[{reviewKey:'7000',state:'pending'}]);
  console.log('10k accepted-edit undo reconciliation: '+Math.round(elapsed)+' ms');
 });
+
+test('previous after a manual rewrite navigates past the accepted suggestion without replaying it',async()=>{
+ const h=fixture('Your Paper / Abstract / Intro'),service=h.create();
+ const suggestions=[['Your Paper','New Title'],['Abstract','Summary'],['Intro','Background']].map(
+  ([original,replacement],i)=>({file:'main.tex',reviewKey:String(i),id:String(i),original,replacement}));
+ const visits=[],records=[];
+ let reconcile;
+ await Runner.run({suggestions},{
+  projectId:'owner',decisions:{},assertCurrent(){},observe:fn=>{reconcile=fn},
+  call:(method,params)=>service[method](params),
+  record:r=>records.push(r.state),
+  async review(item,preview,options){
+   visits.push(item.id);
+   if(visits.length===1)return {accepted:true,token:preview.token};
+   if(visits.length===2){
+    h.view.dispatch({changes:{from:0,to:9,insert:'Hand edited'}});
+    const status=await service.status({token:preview.token});
+    assert.ok(status.ok);
+    reconcile(status.journal.flatMap(j=>j.decisions||[]));
+    assert.equal(options.remaining,2);
+    const previous=require('../src/navigation').adjacent(options.index,options.total,-1,options.isPending);
+    assert.equal(previous,2);
+    return {navigate:previous};
+   }
+   return {accepted:false};
+  }
+ });
+ assert.deepEqual(visits,['0','1','2','1']);
+ assert.deepEqual(records,['written','rejected','rejected']);
+ assert.equal(h.writes,2);
+ assert.equal(h.view.state.doc.toString(),'Hand edited / Abstract / Intro');
+});
+
+test('rewrites stay confirmed across reload until all accepted changes are undone',async()=>{
+ for(const [original,replacement,manual] of [
+  ['Your Paper','New Title','Hand edited'],['cat','cat fish','cat dog'],['cats','cat','catz'],
+  ['The robots senses and produces.','The robots sense and produce.','The robots senses and produce.']
+ ]){
+  const progress=Progress.create(new IDBFactory(),webcrypto);
+  await progress.savePack('owner',{format:'codex-overleaf-suggestions',version:1,suggestions:[{file:'main.tex',original,replacement}]});
+  const item=(await progress.load('owner')).pack.suggestions[0];
+  const h=fixture(original),service=h.create();
+  await progress.save('owner',{decision:{reviewKey:item.reviewKey,state:'written'},journal:await accept(service,item)});
+  h.view.dispatch({changes:{from:0,to:replacement.length,insert:manual}});
+  const result=await service.prepare({projectId:'owner',item});
+  assert.deepEqual(result.journal.flatMap(entry=>entry.decisions||[]),[]);
+  await progress.save('owner',{journal:result.journal});
+  const saved=await progress.load('owner');
+  assert.equal(saved.decisions[item.reviewKey].state,'written');
+  const resumed=h.create();
+  resumed.begin({ledgers:saved.ledgers});
+  assert.equal(h.undo(),true);
+  const afterManual=await resumed.prepare({projectId:'owner',item});
+  assert.deepEqual(afterManual.journal.flatMap(j=>j.decisions||[]),[]);
+  assert.equal(h.undo(),true);
+  const restored=await resumed.prepare({projectId:'owner',item});
+  assert.deepEqual(restored.journal.flatMap(j=>j.decisions||[]),[{reviewKey:item.reviewKey,state:'pending'}]);
+  assert.equal(restored.ok,true);
+  assert.equal(h.view.state.doc.toString(),original);
+ }
+});
+
+test('a historical edit cannot reopen a later skip during previous navigation',async()=>{
+ let reconcile;
+ const decisions={};
+ const visits=[];
+ await Runner.run({suggestions:items.slice(0,2)},{
+  decisions,assertCurrent(){},observe:fn=>{reconcile=fn},
+  call:async(method,params)=>method==='prepare'&&params.item===items[0]?
+    {ok:false,code:'original_missing'}:{ok:true},
+  record(){},
+  review(item,preview,options){
+   visits.push(item.id);
+   reconcile([{reviewKey:items[0].reviewKey,state:'pending'}]);
+   assert.equal(options.remaining,1);
+   assert.equal(options.isPending(0),false);
+   return {accepted:false};
+  }
+ });
+ assert.deepEqual(visits,['later']);
+});

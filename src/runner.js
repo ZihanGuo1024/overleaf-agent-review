@@ -24,8 +24,9 @@ async function run(pack, deps) {
     for(const update of updates){
       if(update.state!=='pending')continue;
       const position=indexes.get(update.reviewKey),state=states.get(position)||deps.decisions?.[update.reviewKey]?.state;
-      // Rejected suggestions remain a human decision, independent of undo.
-      if(state==='rejected'||state==='unknown')continue;
+      // Old edit history can also match a later manual change. Only a
+      // still-confirmed write can be reopened by this undo notification.
+      if(state!=='written')continue;
       if(deps.decisions)delete deps.decisions[update.reviewKey];
       if(position===undefined||!finished.has(position))continue;
       finished.delete(position);settled.delete(position);results.delete(position);states.delete(position);

@@ -188,7 +188,7 @@
           for (const update of updates) {
             if (update.state !== "pending") continue;
             const position = indexes.get(update.reviewKey), state = states.get(position) || deps.decisions?.[update.reviewKey]?.state;
-            if (state === "rejected" || state === "unknown") continue;
+            if (state !== "written") continue;
             if (deps.decisions) delete deps.decisions[update.reviewKey];
             if (position === void 0 || !finished.has(position)) continue;
             finished.delete(position);
@@ -570,6 +570,7 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6269\u5C55\u540E\u53F0\u4E0D\u652F\u6301\u6B64\u64CD\u4F5C\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u6269\u5C55\u5E76\u5237\u65B0 Overleaf\uFF0C\u518D\u6062\u590D\u4E0A\u6B21\u5BA1\u9605": "Reload the extension and refresh Overleaf, then resume your review. The background worker does not support this operation.",
         "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually while the file was unavailable",
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",
@@ -1121,7 +1122,27 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         }
         return { ...pack, suggestions: [{ ...item, sourceIndex }] };
       }
-      module.exports = { page, single };
+      var upgrade = "\u6269\u5C55\u540E\u53F0\u4E0D\u652F\u6301\u6B64\u64CD\u4F5C\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u6269\u5C55\u5E76\u5237\u65B0 Overleaf\uFF0C\u518D\u6062\u590D\u4E0A\u6B21\u5BA1\u9605";
+      function unsupported(reply) {
+        return reply?.ok === false && (reply.code === "unsupported_operation" || reply.error === "Unknown bridge operation" || reply.error === "Unknown review operation" || reply.disconnected === true);
+      }
+      async function saveBatch(send, lease, skips) {
+        const result = await send({ type: "saveSkips", lease, skips });
+        if (!unsupported(result)) return result;
+        if (!lease) return { ok: false, error: upgrade };
+        const owner = await send({ type: "reviewRenew", lease });
+        if (!owner.ok) return unsupported(owner) ? { ok: false, error: upgrade } : owner;
+        const saved = await send({ type: "session" });
+        if (!saved.ok || !saved.decisions) return { ok: false, error: upgrade };
+        for (const { reviewKey, code } of skips) {
+          const previous = saved.decisions[reviewKey];
+          if (previous && previous.state !== "skipped") continue;
+          const reply = await send({ type: "progress", lease, decision: { reviewKey, code, state: "skipped" } });
+          if (!reply.ok) return unsupported(reply) ? { ok: false, error: upgrade } : reply;
+        }
+        return { ok: true };
+      }
+      module.exports = { page, single, saveBatch, unsupported, upgrade };
     }
   });
 
@@ -1469,7 +1490,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
     async function flushSkips() {
       if (!skipBuffer.length) return;
       const skips = skipBuffer.splice(0);
-      const saved = await runtime.message({ type: "saveSkips", lease: reviewLease, skips });
+      const saved = await Skipped.saveBatch(runtime.message, reviewLease, skips);
       if (!saved.ok) throw Object.assign(new Error(saved.error), { code: saved.code });
     }
     async function skippedPage(page) {
@@ -1479,7 +1500,8 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
         if (!file) throw new Error("\u6E90\u7801\u7F16\u8F91\u5668\u672A\u5C31\u7EEA");
       }
       if (!persistent) return { ok: true, ...Skipped.page(localPack, localDecisions, file, page), file };
-      return runtime.message({ type: "skippedPage", lease: reviewLease, file, page });
+      const reply = await runtime.message({ type: "skippedPage", lease: reviewLease, file, page });
+      return Skipped.unsupported(reply) ? { ok: false, error: Skipped.upgrade } : reply;
     }
     function feedback(result) {
       if (result?.recovered) {
@@ -2153,6 +2175,7 @@ details.json-import,details.history-details{margin:14px 0}summary{cursor:pointer
       const params = { lease: reviewLease, file: reviewFile, signature: request.signature };
       async function message(type, extra = {}) {
         const response = await runtime.message({ ...params, type, ...extra });
+        if (Skipped.unsupported(response)) throw new Error(Skipped.upgrade);
         if (!response.ok) throw Object.assign(new Error(response.error), { code: response.code });
         return response;
       }

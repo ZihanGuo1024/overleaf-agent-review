@@ -1,6 +1,7 @@
 'use strict';
 // UI text only. Manuscript source, replacements and Agent reasons are never passed here.
 const english = {
+ '扩展后台不支持此操作，请重新加载扩展并刷新 Overleaf，再恢复上次审阅':'Reload the extension and refresh Overleaf, then resume your review. The background worker does not support this operation.',
  '文件未就绪，已手动跳过':'Skipped manually while the file was unavailable',
  'Enter 接受（审阅卡片内）':'Enter to accept in the review card','已返回列表':'Returned to the list',
  '原文已变化，请返回列表重新定位':'The source changed. Return to the list to locate it again.',

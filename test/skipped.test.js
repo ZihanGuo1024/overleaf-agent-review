@@ -93,3 +93,34 @@ test('Enter on the return button never accepts a suggestion, and the skip action
     assert.doesNotMatch(translate(label,'en'),/[\u3400-\u9fff]/);
   }
 });
+
+test('legacy skip persistence uses the existing lease and preserves every explicit decision',async()=>{
+ for(const unsupported of [{error:'Unknown bridge operation'},{disconnected:true},{code:'unsupported_operation'}]){
+  const decisions={a:{state:'written'},b:{state:'rejected'},c:{state:'unknown'}},sent=[];
+  const result=await Skipped.saveBatch(async message=>{
+   sent.push(message);
+   if(message.type==='saveSkips')return {ok:false,...unsupported};
+   if(message.type==='session')return {ok:true,decisions};
+   return {ok:true};
+  },'active',['a','b','c','d'].map(reviewKey=>({reviewKey,code:'original_missing'})));
+  assert.equal(result.ok,true);
+  assert.deepEqual(sent.map(m=>m.type),['saveSkips','reviewRenew','session','progress']);
+  assert.equal(sent[1].lease,'active');
+  assert.deepEqual(sent[3],{type:'progress',lease:'active',decision:{reviewKey:'d',code:'original_missing',state:'skipped'}});
+ }
+});
+
+test('skip persistence never falls back on generic failures or continues with a lost lease',async()=>{
+ const skips=[{reviewKey:'a',code:'original_missing'}];
+ for(const result of [{ok:true},{ok:false,error:'Storage failed'},{ok:false,code:'review_lease_lost'}]){
+  const sent=[];
+  assert.equal(await Skipped.saveBatch(async m=>{sent.push(m.type);return result},'active',skips),result);
+  assert.deepEqual(sent,['saveSkips']);
+ }
+ const lost={ok:false,code:'review_lease_lost'},sent=[];
+ assert.equal(await Skipped.saveBatch(async m=>{
+  sent.push(m.type);
+  return m.type==='saveSkips'?{ok:false,error:'Unknown bridge operation'}:lost;
+ },'expired',skips),lost);
+ assert.deepEqual(sent,['saveSkips','reviewRenew']);
+});

@@ -2165,6 +2165,16 @@
           known.set(editKey(p), p);
         }
       }
+      function restoredDecisions(previous, next, removed) {
+        const candidates = new Set(removed.map((p) => p.reviewKey).filter(Boolean));
+        const changed = /* @__PURE__ */ new Set();
+        for (const p of previous.history || []) {
+          if (!p.reviewKey) continue;
+          if (touching(next, p).length) changed.add(p.reviewKey);
+          else if (touching(previous, p).length) candidates.add(p.reviewKey);
+        }
+        return [...candidates].filter((key) => !changed.has(key)).map((reviewKey) => ({ reviewKey, state: "pending" }));
+      }
       function sync(ledger, text, recompute = true) {
         if (ledger.current === text) return { ok: true, edits: [] };
         const old = ledger.current;
@@ -2211,10 +2221,11 @@
           }
           if (!result.ok) return { ok: false };
           remember(ledger, removed);
+          const decisions = restoredDecisions(ledger, replacement, removed);
           ledger.current = text;
           ledger.edits = replacement.edits;
           ledger.version = (ledger.version || 0) + 1;
-          return { ok: true, replace: true, edits: ledger.edits, removed, decisions: [...new Set(removed.map((p) => p.reviewKey).filter(Boolean))].map((reviewKey) => ({ reviewKey, state: "pending" })) };
+          return { ok: true, replace: true, edits: ledger.edits, removed, decisions };
         }
         const edits = changes.map((p) => {
           const edit = { from: map(ledger, p.from, true), to: map(ledger, p.to, true), insert: p.insert, external: true };
@@ -2265,6 +2276,7 @@
     "src/i18n.js"(exports, module) {
       "use strict";
       var english = {
+        "\u6269\u5C55\u540E\u53F0\u4E0D\u652F\u6301\u6B64\u64CD\u4F5C\uFF0C\u8BF7\u91CD\u65B0\u52A0\u8F7D\u6269\u5C55\u5E76\u5237\u65B0 Overleaf\uFF0C\u518D\u6062\u590D\u4E0A\u6B21\u5BA1\u9605": "Reload the extension and refresh Overleaf, then resume your review. The background worker does not support this operation.",
         "\u6587\u4EF6\u672A\u5C31\u7EEA\uFF0C\u5DF2\u624B\u52A8\u8DF3\u8FC7": "Skipped manually while the file was unavailable",
         "Enter \u63A5\u53D7\uFF08\u5BA1\u9605\u5361\u7247\u5185\uFF09": "Enter to accept in the review card",
         "\u5DF2\u8FD4\u56DE\u5217\u8868": "Returned to the list",

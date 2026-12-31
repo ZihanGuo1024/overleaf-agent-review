@@ -89,7 +89,7 @@ function mount() {
   async function flushSkips(){
     if(!skipBuffer.length)return;
     const skips=skipBuffer.splice(0);
-    const saved=await runtime.message({type:'saveSkips',lease:reviewLease,skips});
+    const saved=await Skipped.saveBatch(runtime.message,reviewLease,skips);
     if(!saved.ok)throw Object.assign(new Error(saved.error),{code:saved.code});
   }
   async function skippedPage(page){
@@ -99,7 +99,8 @@ function mount() {
       if(!file)throw new Error('源码编辑器未就绪');
     }
     if(!persistent)return {ok:true,...Skipped.page(localPack,localDecisions,file,page),file};
-    return runtime.message({type:'skippedPage',lease:reviewLease,file,page});
+    const reply=await runtime.message({type:'skippedPage',lease:reviewLease,file,page});
+    return Skipped.unsupported(reply)?{ok:false,error:Skipped.upgrade}:reply;
   }
   function feedback(result){
     if(result?.recovered){
@@ -472,6 +473,7 @@ function mount() {
     const params={lease:reviewLease,file:reviewFile,signature:request.signature};
     async function message(type,extra={}) {
       const response=await runtime.message({...params,type,...extra});
+      if(Skipped.unsupported(response))throw new Error(Skipped.upgrade);
       if(!response.ok)throw Object.assign(new Error(response.error),{code:response.code});
       return response;
     }

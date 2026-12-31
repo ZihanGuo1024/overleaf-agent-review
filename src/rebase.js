@@ -26,6 +26,19 @@ const editKey=p=>JSON.stringify([p.from,p.to,p.insert]);
 function historyIndex(ledger){if(!ledger.historyIndex){ledger.historyIndex=new Map();for(const p of ledger.history||[])ledger.historyIndex.set(editKey(p),p)}return ledger.historyIndex;}
 function render(base,edits){const pieces=[];let pos=0;for(const p of [...edits].sort((a,b)=>a.from-b.from||a.to-b.to)){pieces.push(base.slice(pos,p.from),p.insert);pos=p.to}pieces.push(base.slice(pos));return pieces.join('');}
 function remember(ledger,edits){ledger.history ||= [];const known=historyIndex(ledger);for(const p of edits)if(!p.external&&!known.has(editKey(p))){ledger.history.push({...p});known.set(editKey(p),p)}}
+// A manual rewrite can displace an accepted patch just like Undo. Only
+// reopen a decision when all its edits actually return to the baseline.
+// Include history so undoing a manual rewrite in stages works after reload.
+function restoredDecisions(previous,next,removed){
+ const candidates=new Set(removed.map(p=>p.reviewKey).filter(Boolean));
+ const changed=new Set();
+ for(const p of previous.history||[]){
+  if(!p.reviewKey)continue;
+  if(touching(next,p).length)changed.add(p.reviewKey);
+  else if(touching(previous,p).length)candidates.add(p.reviewKey);
+ }
+ return [...candidates].filter(key=>!changed.has(key)).map(reviewKey=>({reviewKey,state:'pending'}));
+}
 // Trim unchanged edges before a bounded diff. External changes are tracked
 // separately and can never masquerade as accepted suggestions.
 function sync(ledger,text,recompute=true){
@@ -59,8 +72,9 @@ function sync(ledger,text,recompute=true){
   }
   if(!result.ok)return {ok:false};
   remember(ledger,removed);
+  const decisions=restoredDecisions(ledger,replacement,removed);
   ledger.current=text;ledger.edits=replacement.edits;ledger.version=(ledger.version||0)+1;
-  return {ok:true,replace:true,edits:ledger.edits,removed,decisions:[...new Set(removed.map(p=>p.reviewKey).filter(Boolean))].map(reviewKey=>({reviewKey,state:'pending'}))};
+  return {ok:true,replace:true,edits:ledger.edits,removed,decisions};
  }
  const edits=changes.map(p=>{
   const edit={from:map(ledger,p.from,true),to:map(ledger,p.to,true),insert:p.insert,external:true};

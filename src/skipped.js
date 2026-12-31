@@ -40,4 +40,31 @@ function single(pack, decisions, file, key) {
   }
   return {...pack, suggestions:[{...item,sourceIndex}]};
 }
-module.exports = {page,single};
+const upgrade = '扩展后台不支持此操作，请重新加载扩展并刷新 Overleaf，再恢复上次审阅';
+function unsupported(reply){
+  // Prior workers checked pairing before reporting an unknown operation.
+  return reply?.ok===false && (reply.code==='unsupported_operation' ||
+    reply.error==='Unknown bridge operation' || reply.error==='Unknown review operation' ||
+    reply.disconnected===true);
+}
+
+async function saveBatch(send,lease,skips){
+  const result=await send({type:'saveSkips',lease,skips});
+  if(!unsupported(result))return result;
+  // Pre-1.11 workers can still record a skip through the leased progress
+  // endpoint. Never retry a write, use this for an arbitrary failure, or
+  // downgrade a saved human decision to a skip.
+  if(!lease)return {ok:false,error:upgrade};
+  const owner=await send({type:'reviewRenew',lease});
+  if(!owner.ok)return unsupported(owner)?{ok:false,error:upgrade}:owner;
+  const saved=await send({type:'session'});
+  if(!saved.ok||!saved.decisions)return {ok:false,error:upgrade};
+  for(const {reviewKey,code} of skips){
+    const previous=saved.decisions[reviewKey];
+    if(previous && previous.state!=='skipped')continue;
+    const reply=await send({type:'progress',lease,decision:{reviewKey,code,state:'skipped'}});
+    if(!reply.ok)return unsupported(reply)?{ok:false,error:upgrade}:reply;
+  }
+  return {ok:true};
+}
+module.exports = {page,single,saveBatch,unsupported,upgrade};
